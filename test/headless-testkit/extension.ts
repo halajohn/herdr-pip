@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import type Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
@@ -16,17 +17,39 @@ interface PipInternals {
     _indicator: unknown;
     _events: {live: boolean};
     _badge: {
-        _actor: {visible: boolean; get_position(): [number, number]};
-        _button: {width: number; has_style_class_name(name: string): boolean};
-        _menu: {isOpen: boolean};
-        _agents: {section: {_getMenuItems(): Clutter.Actor[]}};
-        _toast: {visible: boolean};
+        _actor: Clutter.Actor;
+        _button: St.Button;
+        _cells: St.Widget[];
+        _ring: {visible: boolean};
+        _menu: {isOpen: boolean; actor: Clutter.Actor};
+        _agents: {section: {_getMenuItems(): (Clutter.Actor & {label: {text: string}})[]}};
+        _toast: Clutter.Actor;
         _toastLabel: {text: string};
     };
 }
 
 interface HerdrWindowModule {
     findHerdrWindow: (session: string, cancellable: Gio.Cancellable) => Promise<Meta.Window | null>;
+}
+
+function visibleRect(actor: Clutter.Actor) {
+    return actor.visible ? [...actor.get_transformed_position(), actor.width, actor.height] : null;
+}
+
+function background(node: St.ThemeNode) {
+    const {red, green, blue, alpha} = node.get_background_color();
+    return alpha === 0 ? null : [red, green, blue];
+}
+
+function describeCell(cell: St.Widget) {
+    const node = cell.get_theme_node();
+    return {
+        classes: cell.style_class,
+        rect: [...cell.get_position(), cell.width, cell.height],
+        fill: background(node),
+        border: node.get_border_width(St.Side.TOP),
+        spread: node.get_box_shadow()?.spread ?? 0,
+    };
 }
 
 function describe(win: Meta.Window | null) {
@@ -68,11 +91,12 @@ class Testkit {
     private _primed = false;
 
     constructor() {
-        this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_XML, this);
-        this._dbus.export(Gio.DBus.session, DBUS_PATH);
-        this._pointer = Clutter.get_default_backend()
+        this._pointer = global.stage.context
+            .get_backend()
             .get_default_seat()
             .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_XML, this);
+        this._dbus.export(Gio.DBus.session, DBUS_PATH);
         if (Main.layoutManager._startingUp) {
             this._startupId = Main.layoutManager.connect('startup-complete', () => {
                 Main.overview.hide();
@@ -186,8 +210,12 @@ class Testkit {
             throw new Error(`${PIP_UUID} is not enabled`);
         }
         const {findHerdrWindow} = (await import(ext.dir.get_child('herdrWindow.js').get_uri())) as HerdrWindowModule;
+        const {RING_RGB} = (await import(ext.dir.get_child('appearance.js').get_uri())) as {
+            RING_RGB: Record<string, number[]>;
+        };
         const herdrWindow = await findHerdrWindow(pip._settings.get_string('session'), new Gio.Cancellable());
         const badge = pip._badge;
+        const [hasBox, box] = badge._actor.get_paint_box();
         return JSON.stringify({
             shell: Config.PACKAGE_VERSION,
             status: pip._summary && {
@@ -199,14 +227,24 @@ class Testkit {
             live: pip._events.live,
             badgeVisible: badge._actor.visible,
             badgeInactive: badge._button.has_style_class_name('herdr-pip-inactive'),
-            badgeRect: [...badge._actor.get_position(), badge._button.width],
+            badgeColor: background(badge._button.get_theme_node()),
+            ringColors: RING_RGB,
+            badgeRect: [...badge._actor.get_position(), badge._button.width, badge._button.height],
+            badgePaintBox: hasBox ? [box.x1, box.y1, box.x2, box.y2] : null,
+            badgeCells: badge._cells.map(describeCell),
+            badgeRing: badge._ring.visible,
             menuOpen: badge._menu.isOpen,
+            menuRect: visibleRect(badge._menu.actor),
+            // The popup ignores pointer input during the opening animation.
+            menuReady: badge._menu.isOpen && badge._menu.actor.opacity === 255,
+            menuLabels: badge._agents.section._getMenuItems().map(item => item.label.text),
             menuItems: badge._agents.section._getMenuItems().map(item => {
                 const [x, y] = item.get_transformed_position();
                 return [x + item.width / 2, y + item.height / 2];
             }),
             stageGrab: global.stage.get_grab_actor() !== null,
             toast: badge._toast.visible ? badge._toastLabel.text : null,
+            toastRect: visibleRect(badge._toast),
             badgePosition: pip._settings.get_value('badge-position').deepUnpack(),
             focus: describe(global.display.focus_window),
             herdrWindow: describe(herdrWindow),

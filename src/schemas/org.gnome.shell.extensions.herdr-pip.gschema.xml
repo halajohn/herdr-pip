@@ -11,11 +11,16 @@
       <summary>Herdr session name</summary>
       <description>Passed as herdr --session NAME, and used to find the terminal window running that session. Empty means the default session.</description>
     </key>
+    <key name="include-machines" type="b">
+      <default>false</default>
+      <summary>Include saved machines</summary>
+      <description>List enabled Herdr machines and poll their saved SSH sessions alongside the local session.</description>
+    </key>
     <key name="poll-interval" type="u">
       <range min="1" max="300"/>
       <default>5</default>
       <summary>Seconds between agent status polls</summary>
-      <description>Each poll runs herdr agent list once. While herdr's event stream is connected, changes are picked up as they happen and the poll only runs every 60 seconds (or this interval, if longer) to catch anything the stream does not report.</description>
+      <description>Poll enabled machines at this interval. While the local event stream is connected, the local fallback poll runs every 60 seconds or this interval, whichever is longer.</description>
     </key>
     <key name="show-indicator" type="b">
       <default>false</default>
@@ -34,7 +39,7 @@
     <key name="badge-position" type="(dd)">
       <default>(-1.0, -1.0)</default>
       <summary>Where the badge sits</summary>
-      <description>Fractions (0 to 1) of the free space in the monitor's work area, left and top. Set by dragging the badge; negative means the default top-right corner.</description>
+      <description>Fractions (0 to 1) of the space the badge can move across the entire monitor, including panels. Negative values restore the default top-right corner of the work area.</description>
     </key>
     <key name="badge-monitor" type="s">
       <default>''</default>
@@ -72,15 +77,16 @@
     <key name="quiet-in-dnd" type="b">
       <default>true</default>
       <summary>No toasts or sounds during Do Not Disturb</summary>
-      <description>While GNOME's Do Not Disturb is on, skip toasts and sounds. The badge, ring and dot still update.</description>
+      <description>While GNOME's Do Not Disturb is on, skip toasts and sounds. The agent grid and progress border still update.</description>
     </key>
     <key name="badge-size" type="u">
       <range min="24" max="96"/>
       <default>42</default>
-      <summary>Badge diameter in pixels</summary>
+      <summary>Target grid width in pixels</summary>
+      <description>The badge fits whole squares. It can grow beyond this width to keep each agent visible.</description>
     </key>
     <key name="badge-color" type="s">
-      <default>'#3584e4'</default>
+      <default>'#1d2029'</default>
       <summary>Badge background color</summary>
       <description>"#rrggbb" or "rgb(r,g,b)".</description>
     </key>
@@ -91,13 +97,13 @@
     </key>
     <key name="badge-dot" type="b">
       <default>true</default>
-      <summary>Show the attention dot on the badge</summary>
-      <description>Red when an agent is blocked, green when one is done.</description>
+      <summary>Show the agent grid on the badge</summary>
+      <description>One square per agent, from left to right and top to bottom in the same order and colors as the agent menu.</description>
     </key>
     <key name="badge-ring" type="b">
       <default>true</default>
-      <summary>Progress ring around the badge</summary>
-      <description>A 2 px ring around the badge showing the latest status change, one at a time: a spinning blue arc when an agent starts working, a green ring filling up when one is done, a pulsing red ring when one is blocked. When nothing is queued it spins while any agent is working.</description>
+      <summary>Progress border around the badge</summary>
+      <description>The border shows status changes one at a time. A blue segment moves around the grid for working, green fills the border for done and red pulses for blocked. When nothing is queued the blue segment moves while any agent is working.</description>
     </key>
   </schema>
 </schemalist>

@@ -2,9 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
+    agentArgs,
+    agentText,
+    combineSummaries,
+    parseMachines,
     isHerdrClient,
+    isCodeServerPtyHost,
+    pickCodeServerWindow,
     parsePpid,
-    newAttention,
     attentionText,
     parseAgentList,
     parseError,
@@ -22,7 +27,7 @@ import {
     pickHerdrWindow,
     isPaneId,
     windowOwner,
-    stampSince,
+    trackAgents,
     menuOrder,
     showProjects,
     durationText,
@@ -30,6 +35,69 @@ import {
 import type {Agent, Status} from '../src/herdr.ts';
 
 const fixture = (name: string): string => readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8');
+
+const worker = {id: 'id1', label: 'Build Box'};
+
+test('parseMachines keeps enabled machine IDs, ignoring labels as selectors, selection and SSH targets', () => {
+    assert.deepEqual(
+        parseMachines(
+            JSON.stringify([
+                {...worker, enabled: true, selected: false, target: 'example.test'},
+                {...worker, enabled: true},
+                {id: 'id2', label: 'Build Box', enabled: true},
+                {id: 'id3', enabled: false, selected: true},
+                {id: 'id4'},
+                {id: '--help', enabled: true},
+                {enabled: true},
+                null,
+            ]),
+        ),
+        [worker, {id: 'id2', label: 'Build Box'}],
+    );
+    assert.deepEqual(parseMachines('[]'), []);
+    assert.equal(parseMachines('not JSON'), null);
+    assert.equal(parseMachines('{}'), null);
+});
+
+test('agentArgs uses only the saved machine ID for remote commands, even with a local session', () => {
+    assert.deepEqual(agentArgs(''), ['agent']);
+    assert.deepEqual(agentArgs('dev'), ['--session=dev', 'agent']);
+    assert.deepEqual(agentArgs('dev', worker), ['--machine', 'id1', 'agent']);
+});
+
+test('combineSummaries counts matching pane IDs independently and labels remote rows and toasts', () => {
+    const result = {
+        exitOk: true,
+        stdout: '{"result":{"agents":[{"pane_id":"w1:p1","agent":"codex","agent_status":"blocked"}]}}',
+    };
+    const local = summarize(result);
+    const remote = summarize(result, worker);
+    const combined = combineSummaries(local, [{machine: worker, summary: remote}]);
+    assert.deepEqual(combined.parts, [{status: 'blocked', count: 2}]);
+    assert.equal(combined.attention, true);
+    const [a, b] = combined.agents;
+    assert.ok(a && b);
+    assert.equal(agentText(a, 'Local'), '[Local] codex');
+    assert.equal(agentText(b, 'Local'), '[Build Box] codex');
+    assert.equal(attentionText(b), '[Build Box] codex needs you');
+    assert.equal(b.machine?.id, 'id1');
+});
+
+test('machines degrade independently when local, remote or discovery fails', () => {
+    const online = summarize({exitOk: true, stdout: fixture('agent-list.json')});
+    const offline = summarize({stderr: fixture('error-server-not-running.json')});
+    assert.equal(combineSummaries(online, []).sources, undefined);
+    assert.equal(combineSummaries(online, null).discoveryFailed, true);
+    assert.deepEqual(combineSummaries(online, null).agents, online.agents);
+    const remoteOnly = combineSummaries(offline, [{machine: worker, summary: online}]);
+    assert.equal(remoteOnly.kind, 'agents');
+    assert.deepEqual(remoteOnly.parts, online.parts);
+    assert.equal(remoteOnly.sources?.[0]?.kind, 'offline');
+    const localOnly = combineSummaries(online, [{machine: worker, summary: offline}]);
+    assert.deepEqual(localOnly.agents, online.agents);
+    assert.equal(localOnly.sources?.[1]?.kind, 'offline');
+    assert.equal(combineSummaries(offline, [{machine: worker, summary: offline}]).kind, 'offline');
+});
 
 test('parseAgentList reads the captured list', () => {
     const agents = parseAgentList(fixture('agent-list.json'));
@@ -206,16 +274,6 @@ const agent = (paneId: string, status: Status): Agent => ({
     since: null,
 });
 
-test('newAttention: only transitions into blocked or done', () => {
-    assert.deepEqual(newAttention(null, [agent('p1', 'done')]), [], 'first poll stays quiet');
-    assert.deepEqual(newAttention([agent('p1', 'working')], [agent('p1', 'done')]), [agent('p1', 'done')]);
-    assert.deepEqual(newAttention([agent('p1', 'done')], [agent('p1', 'done')]), [], 'no repeat');
-    assert.deepEqual(newAttention([agent('p1', 'done')], [agent('p1', 'blocked')]), [agent('p1', 'blocked')]);
-    assert.deepEqual(newAttention([agent('p1', 'blocked')], [agent('p1', 'working')]), []);
-    assert.deepEqual(newAttention([], [agent('p2', 'blocked')]), [agent('p2', 'blocked')], 'new agent already blocked');
-    assert.deepEqual(newAttention([agent('p1', 'done')], [agent('p1', 'idle')]), [], 'seen: done -> idle');
-});
-
 test('attentionText', () => {
     assert.equal(attentionText({agent: 'claude', title: 'Fix bug', status: 'blocked'}), 'claude · Fix bug needs you');
     assert.equal(attentionText({agent: 'codex', title: '', status: 'done'}), 'codex is done');
@@ -229,6 +287,10 @@ test('attentionText', () => {
 });
 
 test('isHerdrClient: remote, machine and one-shot flags are not clients', () => {
+    assert.ok(!isHerdrClient(['herdr', 'remote-client-bridge', '--idle-timeout-v1']));
+    assert.ok(!isHerdrClient(['herdr', 'remote-api-bridge']));
+    assert.ok(!isHerdrClient(['herdr', '--remote=host']));
+    assert.ok(!isHerdrClient(['herdr', '--machine=box', 'agent', 'focus', 'w1:p1']));
     assert.ok(!isHerdrClient(['herdr', '--machine', 'box', 'agent', 'list']));
     for (const flag of ['-V', '-h', '--help', '--skill']) {
         assert.ok(!isHerdrClient(['herdr', flag]), flag);
@@ -260,16 +322,35 @@ test('badgeWanted follows the overlay-badge mode', () => {
     assert.ok(!badgeWanted('never', attention));
 });
 
-test('toastAgents respects the done and blocked switches', () => {
-    const prev = [agent('p1', 'working'), agent('p2', 'working')];
-    const now = [agent('p1', 'done'), agent('p2', 'blocked')];
-    assert.deepEqual(toastAgents(prev, now, {done: true, blocked: true}), now);
-    assert.deepEqual(toastAgents(prev, now, {done: false, blocked: true}), [agent('p2', 'blocked')]);
-    assert.deepEqual(toastAgents(prev, now, {done: true, blocked: false}), [agent('p1', 'done')]);
-    assert.deepEqual(toastAgents(null, now, {done: true, blocked: true}), [], 'first poll stays quiet');
+test('toastAgents only shows enabled attention statuses among all changes', () => {
+    const done = agent('p1', 'done');
+    const blocked = agent('p2', 'blocked');
+    const changed = [done, agent('p3', 'working'), blocked, agent('p4', 'idle'), agent('p5', 'unknown')];
+    assert.deepEqual(toastAgents(changed, {done: true, blocked: true}), [done, blocked]);
+    assert.deepEqual(toastAgents(changed, {done: false, blocked: true}), [blocked]);
+    assert.deepEqual(toastAgents(changed, {done: true, blocked: false}), [done]);
+    assert.deepEqual(toastAgents(changed, {done: false, blocked: false}), []);
 });
 
 const windowTitle = (w: {title: string | null}) => w.title;
+
+test('code-server terminal detection requires a code-server pty host', () => {
+    const node = '/usr/lib/code-server/lib/node';
+    assert.ok(isCodeServerPtyHost([node, '/usr/lib/code-server/lib/vscode/out/bootstrap-fork', '--type=ptyHost']));
+    assert.ok(!isCodeServerPtyHost([node, '--type=extensionHost']));
+    assert.ok(!isCodeServerPtyHost(['node', '--type=ptyHost']));
+});
+
+test('code-server browser windows are disambiguated by workspace, never by recency alone', () => {
+    const chrome = {title: 'file.ts - app - code-server - Google Chrome'};
+    const firefox = {title: 'app2 - code-server — Mozilla Firefox'};
+    const page = {title: 'code-server documentation - Google Chrome'};
+    assert.equal(pickCodeServerWindow([page, chrome], windowTitle, ''), chrome);
+    assert.equal(pickCodeServerWindow([chrome, firefox], windowTitle, ''), null);
+    assert.equal(pickCodeServerWindow([firefox, chrome], windowTitle, 'app'), chrome);
+    assert.equal(pickCodeServerWindow([chrome, chrome], windowTitle, 'app'), null);
+    assert.equal(pickCodeServerWindow([page, {title: null}], windowTitle, ''), null);
+});
 
 test('pickHerdrWindow prefers a window titled herdr, else the first, untitled ones included', () => {
     const zsh = {title: 'zsh'};
@@ -289,6 +370,7 @@ test('alertSound: blocked wins, done only in attention mode', () => {
     assert.equal(alertSound([done, blocked], 'attention'), 'blocked');
     assert.equal(alertSound([blocked], 'never'), null);
     assert.equal(alertSound([], 'attention'), null);
+    assert.equal(alertSound([agent('p1', 'working'), agent('p2', 'idle'), agent('p3', 'unknown')], 'attention'), null);
 });
 
 const list = (fields: string): string => `{"result":{"agents":[{${fields}}]}}`;
@@ -302,14 +384,20 @@ test('parseAgentList: project is the last directory of cwd', () => {
     assert.equal(parseAgentList(list('"agent":"claude"'))?.[0]?.project, '');
 });
 
-test('stampSince: keeps the time while the status holds, stamps changes and new panes', () => {
-    assert.deepEqual(stampSince(null, [agent('p1', 'done')], 50), [stamped(agent('p1', 'done'), null)], 'first poll');
-    const prev = [stamped(agent('p1', 'done'), 10), stamped(agent('p2', 'working'), null)];
-    assert.deepEqual(stampSince(prev, [agent('p1', 'done'), agent('p2', 'blocked'), agent('p3', 'idle')], 50), [
-        stamped(agent('p1', 'done'), 10),
-        stamped(agent('p2', 'blocked'), 50),
-        stamped(agent('p3', 'idle'), 50),
-    ]);
+test('trackAgents distinguishes a silent first snapshot from an empty previous snapshot', () => {
+    const first = [agent('p1', 'done'), agent('p2', 'blocked')];
+    assert.deepEqual(trackAgents(null, first, 50), {agents: first, changed: []});
+    const added = [at('p1', 'done', 50), at('p2', 'blocked', 50)];
+    assert.deepEqual(trackAgents([], first, 50), {agents: added, changed: added});
+});
+
+test('trackAgents updates metadata, preserving times and reporting only new or changed statuses', () => {
+    const prev = [at('p1', 'done', 10), at('p2', 'working', null), at('gone', 'blocked', 20)];
+    const renamed = {...agent('p1', 'done'), title: 'Renamed'};
+    const next = trackAgents(prev, [agent('p2', 'done'), renamed, agent('p3', 'idle')], 50);
+    assert.deepEqual(next.agents, [at('p2', 'done', 50), stamped(renamed, 10), at('p3', 'idle', 50)]);
+    assert.deepEqual(next.changed, [at('p2', 'done', 50), at('p3', 'idle', 50)]);
+    assert.deepEqual(trackAgents(next.agents, next.agents, 50).changed, [], 'no repeat in the same millisecond');
 });
 
 test('menuOrder: by status, then longest waiting, then herdr order', () => {

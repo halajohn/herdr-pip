@@ -5,19 +5,18 @@ import type Meta from 'gi://Meta';
 import St from 'gi://St';
 
 import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
-import * as BoxPointer from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {WAITING, attentionText, urgentStatus} from './herdr.ts';
+import {WAITING, attentionText, menuOrder} from './herdr.ts';
 import type {Agent, Status, Summary} from './herdr.ts';
-import {RING_GAP, RING_WIDTH, STATUS_RGB, badgeStyle, dotStyle} from './appearance.ts';
+import {RING_GAP, RING_RGB, RING_WIDTH, agentGrid, badgeStyle} from './appearance.ts';
 import type {Appearance} from './appearance.ts';
 import {AgentSection} from './menu.ts';
 import type {OnFocus} from './menu.ts';
-import {RingQueue, ringArcs} from './ring.ts';
-import type {RingEvent, RingState} from './ring.ts';
-import {clampInto, monitorAt, positionToXY, toastXY, xyToPosition} from './placement.ts';
+import {RingQueue, ringSegment} from './ring.ts';
+import type {RingState} from './ring.ts';
+import {clampInto, inset, menuSide, monitorAt, positionToXY, toastXY, xyToPosition} from './placement.ts';
 import type {Position, Rect} from './placement.ts';
 
 interface Connectable {
@@ -28,6 +27,7 @@ interface Connectable {
 export type OnMoved = (position: Position, monitor: string) => void;
 
 const RING_FRAME_MS = 33;
+const RING_OUTSET = RING_GAP + RING_WIDTH;
 
 function monitorManager(): Meta.MonitorManager {
     return global.backend.get_monitor_manager();
@@ -43,6 +43,19 @@ function connectorOf(index: number): string {
     );
 }
 
+// BoxPointer refreshes _workArea on every allocation and uses it to clamp and
+// flip the menu. Give only this popup the full bounds of its source monitor.
+function useMonitorBounds(menu: PopupMenu.PopupMenu, source: St.Button): void {
+    let bounds: Rect;
+    Object.defineProperty(menu.actor, '_workArea', {
+        configurable: true,
+        get: () => bounds,
+        set: (workArea: Rect) => {
+            bounds = Main.layoutManager.findMonitorForActor(source) ?? workArea;
+        },
+    });
+}
+
 export class OverlayBadge {
     private readonly _onFocus: OnFocus;
     private readonly _onMoved: OnMoved;
@@ -50,7 +63,6 @@ export class OverlayBadge {
     private _position: Position;
     private _monitor: string;
     private _wanted = false;
-    private _urgent: Status | null = null;
     private readonly _ringQueue = new RingQueue();
     private _working = false;
     private _inactive = false;
@@ -62,10 +74,12 @@ export class OverlayBadge {
     private _signals: [Connectable, number][] = [];
 
     private readonly _actor: St.Widget;
+    private readonly _shadowBox: St.Bin;
     private readonly _button: St.Button;
     private readonly _ring: St.DrawingArea;
     private _ringTickId = 0;
-    private readonly _dot: St.Widget;
+    private readonly _cells: St.Widget[] = [];
+    private _statuses: Status[] = [];
     private readonly _pan: Clutter.PanGesture;
     private readonly _toast: St.Button;
     private readonly _toastLabel: St.Label;
@@ -95,18 +109,24 @@ export class OverlayBadge {
         this._actor = new St.Widget({visible: false});
         this._button = new St.Button({
             style_class: 'herdr-pip-overlay',
-            label: 'H',
             reactive: true,
             can_focus: true,
             track_hover: true,
             accessible_name: _('Herdr agents'),
         });
-        this._dot = new St.Widget({style_class: 'herdr-pip-dot', reactive: false, visible: false});
+        // St can blur the shadow beyond the button's reported paint box. Include
+        // the full shadow in the area Clutter clears when the badge moves.
+        this._shadowBox = new St.Bin({
+            style_class: 'herdr-pip-shadow-box',
+            child: this._button,
+            clip_to_allocation: true,
+            reactive: false,
+        });
         this._ring = new St.DrawingArea({reactive: false});
-        this._actor.add_child(this._button);
+        this._actor.add_child(this._shadowBox);
         this._actor.add_child(this._ring);
-        this._actor.add_child(this._dot);
-        Main.layoutManager.addChrome(this._actor, {trackFullscreen: false});
+        // Stay clickable over panels even when their extensions load after ours.
+        Main.layoutManager.addTopChrome(this._actor, {trackFullscreen: false});
 
         this._pan = new Clutter.PanGesture();
         this._button.add_action(this._pan);
@@ -114,9 +134,10 @@ export class OverlayBadge {
         this._toast = new St.Button({style_class: 'herdr-pip-toast', reactive: true, visible: false});
         this._toastLabel = new St.Label({style_class: 'herdr-pip-toast-label'});
         this._toast.set_child(this._toastLabel);
-        Main.layoutManager.addChrome(this._toast, {trackFullscreen: false});
+        Main.layoutManager.addTopChrome(this._toast, {trackFullscreen: false});
 
         this._menu = new PopupMenu.PopupMenu(this._button, 0.5, St.Side.TOP);
+        useMonitorBounds(this._menu, this._button);
         this._menu.actor.hide();
         Main.layoutManager.uiGroup.add_child(this._menu.actor);
         this._agents = new AgentSection(onFocus);
@@ -137,6 +158,9 @@ export class OverlayBadge {
         this._connect(this._pan, 'cancel', () => {
             this._dragEnd();
         });
+        this._connect(this._button, 'style-changed', () => {
+            this._shadowBox.queue_redraw();
+        });
         this._connect(this._button, 'clicked', () => {
             this.toggleMenu(false);
         });
@@ -151,27 +175,31 @@ export class OverlayBadge {
             return Clutter.EVENT_PROPAGATE;
         });
         this._connectEvent(this._button, 'motion-event', event => this._menuPressMotion(event));
-        this._connectEvent(this._menu.actor, 'captured-event', event => this._menuCapturedEvent(event));
         this._connect(this._toast, 'clicked', () => {
             this._toastClicked();
         });
         this._connect(this._menu, 'open-state-changed', () => {
+            // Shell 51's popup gesture consumes the press before captured-event.
+            // Keep tracking a press on the badge when it dismisses the menu.
+            if (!this._menu.isOpen) {
+                this._onMenuClosed(Clutter.get_current_event());
+            }
             this._agents.setOpen(this._menu.isOpen);
             this._sync();
         });
         this._connect(Main.layoutManager, 'monitors-changed', () => {
             this._place();
         });
-        this._connect(this._button, 'notify::width', () => {
+        this._connect(St.ThemeContext.get_for_stage(global.stage), 'notify::scale-factor', () => {
             this._place();
         });
         this._connect(this._ring, 'repaint', () => {
             this._repaintRing();
         });
-        this._connect(this._dot, 'notify::width', () => {
-            this._place();
-        });
         this._connect(this._toast, 'notify::width', () => {
+            this._placeToast();
+        });
+        this._connect(this._toast, 'notify::height', () => {
             this._placeToast();
         });
         this.setAppearance(appearance);
@@ -215,11 +243,9 @@ export class OverlayBadge {
     setAppearance(appearance: Appearance): void {
         this._appearance = appearance;
         this._syncStyle();
-        this._dot.style = dotStyle(appearance.size);
         if (!appearance.ring) {
             this._ringQueue.clear();
         }
-        this._syncDot();
         this._syncRing();
         this._place();
     }
@@ -231,16 +257,15 @@ export class OverlayBadge {
             this._inactive = inactive;
             this._syncStyle();
         }
-        this._urgent = urgentStatus(summary);
         this._working = summary.parts.some(p => p.status === 'working');
-        this._syncDot();
+        this._statuses = menuOrder(summary.agents).map(agent => agent.status);
         this._agents.update(summary);
         this._sync();
     }
 
-    queueRing(events: readonly RingEvent[]): void {
+    queueRing(changed: readonly Agent[]): void {
         if (this._ringShown()) {
-            this._ringQueue.push(events);
+            this._ringQueue.push(changed);
             this._syncRing();
         }
     }
@@ -257,15 +282,14 @@ export class OverlayBadge {
     }
 
     toggleMenu(fromKeyboard: boolean): void {
-        if (this._menu.isOpen) {
-            this._menu.close(BoxPointer.PopupAnimation.FULL);
-            return;
+        if (!this._menu.isOpen) {
+            this._hideToast();
+            this._actor.show();
+            this._place();
+            this._placeMenu();
         }
-        this._hideToast();
-        this._actor.show();
-        this._place();
-        this._menu.open(BoxPointer.PopupAnimation.FULL);
-        if (fromKeyboard) {
+        this._menu.toggle();
+        if (fromKeyboard && this._menu.isOpen) {
             this._menu.actor.navigate_focus(null, St.DirectionType.TAB_FORWARD, false);
         }
     }
@@ -346,26 +370,30 @@ export class OverlayBadge {
     private _repaintRing(): void {
         const cr = this._ring.get_context();
         const [width, height] = this._ring.get_surface_size();
-        const cx = width / 2,
-            cy = height / 2;
-        const radius = Math.min(width, height) / 2 - RING_WIDTH / 2;
+        const w = width - RING_WIDTH;
+        const h = height - RING_WIDTH;
         cr.setLineCap(Cairo.LineCap.ROUND);
+        cr.setLineJoin(Cairo.LineJoin.ROUND);
+        cr.rectangle(RING_WIDTH / 2, RING_WIDTH / 2, w, h);
 
         cr.setLineWidth(RING_WIDTH + 2);
         cr.setSourceRGBA(0, 0, 0, 0.25);
-        cr.arc(cx, cy, radius, 0, 2 * Math.PI);
-        cr.stroke();
+        cr.strokePreserve();
         cr.setLineWidth(RING_WIDTH);
         cr.setSourceRGBA(1, 1, 1, 0.3);
-        cr.arc(cx, cy, radius, 0, 2 * Math.PI);
-        cr.stroke();
+        cr.strokePreserve();
 
         const state = this._ringState();
         if (state) {
-            const [r, g, b] = STATUS_RGB[state.status];
-            for (const arc of ringArcs(state, GLib.get_monotonic_time() / 1000)) {
-                cr.setSourceRGBA(r / 255, g / 255, b / 255, arc.alpha);
-                cr.arc(cx, cy, radius, arc.start, arc.end);
+            const segment = ringSegment(state, GLib.get_monotonic_time() / 1000);
+            if (segment) {
+                const [r, g, b] = RING_RGB[state.status];
+                cr.setSourceRGBA(r / 255, g / 255, b / 255, segment.alpha);
+                if (segment.length < 1) {
+                    const perimeter = 2 * (w + h);
+                    const length = segment.length * perimeter;
+                    cr.setDash([length, perimeter - length], -segment.offset * perimeter);
+                }
                 cr.stroke();
             }
         } else {
@@ -390,10 +418,27 @@ export class OverlayBadge {
         }
     }
 
-    private _syncDot(): void {
-        const urgent = this._appearance.dot ? this._urgent : null;
-        this._dot.visible = urgent !== null;
-        this._dot.style_class = urgent ? `herdr-pip-dot herdr-pip-${urgent}` : 'herdr-pip-dot';
+    private _placeGrid(): void {
+        const {size, cells} = this._appearance;
+        const grid = agentGrid(size, cells ? this._statuses : []);
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        const padding = this._shadowBox.get_theme_node().get_padding(St.Side.LEFT);
+        this._shadowBox.set_position(-padding, -padding);
+        this._button.set_size(grid.width * scale, grid.height * scale);
+        for (const cell of this._cells.splice(grid.cells.length)) {
+            cell.destroy();
+        }
+        for (const [i, {status, x, y}] of grid.cells.entries()) {
+            let cell = this._cells[i];
+            if (!cell) {
+                cell = new St.Widget({reactive: false});
+                this._actor.add_child(cell);
+                this._cells.push(cell);
+            }
+            cell.style_class = `herdr-pip-cell herdr-pip-${status}`;
+            cell.set_size(grid.cellSize * scale, grid.cellSize * scale);
+            cell.set_position(x * scale, y * scale);
+        }
     }
 
     private _sync(): void {
@@ -413,43 +458,64 @@ export class OverlayBadge {
         return saved >= 0 ? saved : Main.layoutManager.primaryIndex;
     }
 
-    private _workArea(monitor = this._monitorIndex()): Rect | null {
-        return monitor < 0 ? null : Main.layoutManager.getWorkAreaForMonitor(monitor);
+    private _badgeArea(index = this._monitorIndex()): Rect | null {
+        const monitor = Main.layoutManager.monitors[index];
+        return monitor ? inset(monitor, this._appearance.ring ? RING_OUTSET : 0) : null;
     }
 
     private _place(): void {
-        if (!this._actor.visible || this._dragging) {
+        if (this._dragging) {
             return;
         }
-        const area = this._workArea();
+        this._placeGrid();
+        if (!this._actor.visible) {
+            return;
+        }
+        const index = this._monitorIndex();
+        const area = this._badgeArea(index);
         if (!area) {
             return;
         }
-        const size = this._button.width;
-        this._dot.set_position(size - this._dot.width, 0);
-        const outset = RING_GAP + RING_WIDTH;
-        this._ring.set_position(-outset, -outset);
-        this._ring.set_size(size + 2 * outset, size + 2 * outset);
-        this._actor.set_position(...positionToXY(this._position, size, area));
+        const work = Main.layoutManager.getWorkAreaForMonitor(index);
+        this._ring.set_position(-RING_OUTSET, -RING_OUTSET);
+        this._ring.set_size(this._button.width + 2 * RING_OUTSET, this._button.height + 2 * RING_OUTSET);
+        this._actor.set_position(...positionToXY(this._position, this._button, area, work));
         this._placeToast();
+    }
+
+    private _placeMenu(): void {
+        const monitor = Main.layoutManager.monitors[this._monitorIndex()];
+        if (!monitor) {
+            return;
+        }
+        const {actor} = this._menu;
+        const [, , width, height] = actor.get_preferred_size();
+        const gap = actor.get_theme_node().get_length('-boxpointer-gap');
+        const side = menuSide(this._actor.get_position(), this._button, {width, height}, gap, monitor);
+        // The arrow is on the edge of the menu facing the badge.
+        const arrow = {below: St.Side.TOP, above: St.Side.BOTTOM, left: St.Side.RIGHT, right: St.Side.LEFT};
+        actor.updateArrowSide(arrow[side]);
     }
 
     private _placeToast(): void {
         if (!this._toast.visible) {
             return;
         }
-        const area = this._workArea();
-        if (!area) {
+        const index = this._monitorIndex();
+        const monitor = Main.layoutManager.monitors[index];
+        const area = this._badgeArea(index);
+        if (!monitor || !area) {
             return;
         }
-        const size = this._button.width;
-        const badge = this._actor.visible ? this._actor.get_position() : positionToXY(this._position, size, area);
-        this._toast.set_position(...toastXY(badge, size, this._toast.width, this._toast.height, area));
+        const badge = this._actor.visible
+            ? this._actor.get_position()
+            : positionToXY(this._position, this._button, area, Main.layoutManager.getWorkAreaForMonitor(index));
+        this._toast.set_position(...toastXY(badge, this._button, this._toast.width, this._toast.height, monitor));
     }
 
     private _dragBegin(): void {
         if (this._menu.isOpen) {
-            this._menu.close(BoxPointer.PopupAnimation.NONE);
+            this._menu.close();
         }
         const [x, y] = this._actor.get_position();
         this._dragging = {x, y, monitor: this._monitorIndex()};
@@ -459,33 +525,32 @@ export class OverlayBadge {
         if (!this._dragging) {
             return;
         }
-        const size = this._button.width;
+        const {width, height} = this._button;
         const x = this._dragging.x + dx;
         const y = this._dragging.y + dy;
-        const under = monitorAt(x + size / 2, y + size / 2, Main.layoutManager.monitors);
+        const under = monitorAt(x + width / 2, y + height / 2, Main.layoutManager.monitors);
         if (under >= 0) {
             this._dragging.monitor = under;
         }
-        const area = this._workArea();
+        const area = this._badgeArea();
         if (!area) {
             return;
         }
-        this._actor.set_position(...clampInto(x, y, size, size, area));
+        this._actor.set_position(...clampInto(x, y, width, height, area));
         this._placeToast();
     }
 
-    private _menuCapturedEvent(event: Clutter.Event): boolean {
-        if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_PRIMARY) {
-            return Clutter.EVENT_PROPAGATE;
+    private _onMenuClosed(event: Clutter.Event | null): void {
+        if (event?.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_PRIMARY) {
+            return;
         }
         const target = global.stage.get_event_actor(event);
         if (!target || !this._button.contains(target)) {
-            return Clutter.EVENT_PROPAGATE;
+            return;
         }
         const [x, y] = event.get_coords();
         this._menuPress = {x, y};
         this._pressGrab ??= global.stage.grab(this._button);
-        return Clutter.EVENT_STOP;
     }
 
     private _menuPressMotion(event: Clutter.Event): boolean {
@@ -523,12 +588,12 @@ export class OverlayBadge {
             return;
         }
         this._dragging = null;
-        const area = this._workArea(dragging.monitor);
+        const area = this._badgeArea(dragging.monitor);
         if (!area) {
             return;
         }
         this._monitor = connectorOf(dragging.monitor);
-        this._position = xyToPosition(this._actor.get_position(), this._button.width, area);
+        this._position = xyToPosition(this._actor.get_position(), this._button, area);
         this._place();
         this._onMoved(this._position, this._monitor);
     }

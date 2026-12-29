@@ -1,3 +1,4 @@
+import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -6,15 +7,14 @@ import Shell from 'gi://Shell';
 import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {alertSound, badgeWanted, isPaneId, newAttention, stampSince, toastAgents} from './herdr.ts';
-import {ringEvents} from './ring.ts';
-import type {Agent, Summary} from './herdr.ts';
+import {WAITING, alertSound, badgeWanted, combineSummaries, isPaneId, toastAgents, trackAgents} from './herdr.ts';
+import type {Agent, Machine, Remote, Summary} from './herdr.ts';
 import {APPEARANCE_KEYS} from './appearance.ts';
 import type {Appearance} from './appearance.ts';
 import {OverlayBadge} from './badge.ts';
 import {HerdrCli} from './herdrCli.ts';
 import {HerdrEvents, promisifyEvents} from './herdrEvents.ts';
-import {findHerdrWindow, promisifyGio} from './herdrWindow.ts';
+import {codeServerWindow, findHerdrTarget, promisifyGio, revealTerminal} from './herdrWindow.ts';
 import {StatusIndicator} from './indicator.ts';
 import type {OnFocus} from './menu.ts';
 import type {Position} from './placement.ts';
@@ -42,6 +42,8 @@ class HerdrPip {
     private readonly _badge: OverlayBadge;
     private readonly _cancellable = new Gio.Cancellable();
     private _indicator: StatusIndicator | null = null;
+    private _focusRequest = 0;
+    private _local: Summary = WAITING;
     private _summary: Summary | null = null;
 
     private get _settings(): Gio.Settings {
@@ -81,31 +83,38 @@ class HerdrPip {
 
         this._herdr = new HerdrCli(
             () => this._settings.get_string('session'),
-            summary => {
-                this._onSummary(summary);
+            (summary, remote) => {
+                this._onSummary(summary, remote);
+            },
+            () => {
+                this._combine();
             },
         );
         this._events = new HerdrEvents(
             () => this._herdr.binary(),
             () => this._herdr.session(),
             () => {
-                this._herdr.refresh();
+                this._herdr.local.refresh();
             },
             () => {
-                this._herdr.start(this._pollInterval(), false);
+                this._herdr.local.start(this._pollInterval(), false);
             },
         );
         this._syncIndicator();
 
         this._settingsIds = [
             this._settings.connect('changed::poll-interval', () => {
-                this._herdr.start(this._pollInterval());
+                this._herdr.local.start(this._pollInterval());
+                this._syncMachines();
+            }),
+            this._settings.connect('changed::include-machines', () => {
+                this._syncMachines();
             }),
             this._settings.connect('changed::session', () => {
-                this._summary = null;
+                this._local = WAITING;
                 this._badge.clearRing();
                 this._events.stop();
-                this._herdr.restart();
+                this._herdr.local.restart();
             }),
             this._settings.connect('changed::show-indicator', () => {
                 this._syncIndicator();
@@ -124,7 +133,8 @@ class HerdrPip {
                 }),
             ),
         ];
-        this._herdr.start(this._pollInterval());
+        this._herdr.local.start(this._pollInterval());
+        this._syncMachines();
     }
 
     destroy(): void {
@@ -155,37 +165,53 @@ class HerdrPip {
         this._focusAgent(paneId);
     }
 
-    private _onSummary(polled: Summary): void {
-        const prev = this._summary?.kind === 'agents' ? this._summary.agents : null;
-        const summary =
-            polled.kind === 'agents' ? {...polled, agents: stampSince(prev, polled.agents, Date.now())} : polled;
-        const changed = JSON.stringify(summary) !== JSON.stringify(this._summary);
-        this._summary = summary;
-        if (summary.kind === 'agents') {
-            this._events.setPanes(summary.agents.map(a => a.paneId));
-        } else {
-            this._events.stop();
-        }
-        if (summary.kind === 'agents' && !this._quiet()) {
-            this._alert(prev, summary.agents);
-        }
-        if (changed) {
+    private _syncMachines(): void {
+        const enabled = this._settings.get_boolean('include-machines');
+        this._herdr.setMachineInterval(enabled ? this._settings.get_uint('poll-interval') : 0);
+    }
+
+    private _combine(): void {
+        const summary = combineSummaries(this._local, this._herdr.remotes);
+        if (JSON.stringify(summary) !== JSON.stringify(this._summary)) {
+            this._summary = summary;
             this._syncStatus();
-        }
-        if (summary.kind === 'agents') {
-            this._badge.queueRing(ringEvents(prev, summary.agents));
         }
     }
 
-    private _alert(prev: readonly Agent[] | null, agents: readonly Agent[]): void {
+    private _onSummary(polled: Summary, remote?: Remote): void {
+        // Pane IDs and the first (silent) snapshot are scoped to a single server.
+        const last = remote?.summary ?? this._local;
+        const prev = last.kind === 'agents' ? last.agents : null;
+        const {agents, changed} = trackAgents(prev, polled.agents, Date.now());
+        const summary = {...polled, agents};
+        if (remote) {
+            remote.summary = summary;
+        } else {
+            this._local = summary;
+            if (summary.kind === 'agents') {
+                this._events.setPanes(summary.agents.map(a => a.paneId));
+            } else {
+                this._events.stop();
+            }
+        }
+        if (changed.length && !this._quiet()) {
+            this._alert(changed);
+        }
+        this._combine();
+        if (changed.length) {
+            this._badge.queueRing(changed);
+        }
+    }
+
+    private _alert(changed: readonly Agent[]): void {
         if (this._settings.get_boolean('toast')) {
             const enabled = {
                 done: this._settings.get_boolean('toast-done'),
                 blocked: this._settings.get_boolean('toast-blocked'),
             };
-            this._badge.toast(toastAgents(prev, agents, enabled), this._settings.get_uint('toast-seconds'));
+            this._badge.toast(toastAgents(changed, enabled), this._settings.get_uint('toast-seconds'));
         }
-        const sound = alertSound(newAttention(prev, agents), this._settings.get_string('sound'));
+        const sound = alertSound(changed, this._settings.get_string('sound'));
         if (sound) {
             global.display.get_sound_player().play_from_theme(SOUNDS[sound], 'Herdr PiP', null);
         }
@@ -196,11 +222,32 @@ class HerdrPip {
     }
 
     private readonly _onFocus: OnFocus = agent => {
-        this._focusAgent(agent.paneId);
+        this._focusAgent(agent.paneId, agent.machine);
     };
 
-    private _focusAgent(paneId: string): void {
-        const started = this._herdr.focus(paneId);
+    private _focusAgent(paneId: string, machine?: Machine): void {
+        if (!isPaneId(paneId)) {
+            return;
+        }
+        const request = ++this._focusRequest;
+        const session = this._settings.get_string('session');
+        // The destination server must finish focusing before the picker reads
+        // its workspace list. Ignore completions from superseded clicks.
+        const current = () => !this._cancellable.is_cancelled() && request === this._focusRequest;
+        const started = this._herdr.focus(paneId, machine, ok => {
+            if (!current()) {
+                return;
+            }
+            if (!ok) {
+                Main.notify('Herdr PiP', _('Herdr could not focus the selected agent.'));
+                return;
+            }
+            this._revealClient(session, machine, current).catch((e: unknown) => {
+                if (current()) {
+                    console.error(`herdr-pip: finding the herdr window failed: ${String(e)}`);
+                }
+            });
+        });
         if (started === 'not-found') {
             Main.notify('Herdr PiP', _('herdr was not found in PATH or ~/.local/bin'));
             return;
@@ -209,31 +256,52 @@ class HerdrPip {
             Main.notify('Herdr PiP', _('Could not start herdr. See the Shell log for details.'));
             return;
         }
-        findHerdrWindow(this._settings.get_string('session'), this._cancellable)
-            .then(win => {
-                if (this._cancellable.is_cancelled()) {
-                    return;
-                }
-                if (!win) {
-                    Main.notify(
-                        'Herdr PiP',
-                        _('Herdr is not open in a terminal window. Run herdr in a terminal first.'),
-                    );
-                    return;
-                }
-                Main.activateWindow(win, global.display.get_current_time_roundtrip());
-            })
-            .catch((e: unknown) => {
-                console.error(`herdr-pip: finding the herdr window failed: ${String(e)}`);
-            });
+    }
+
+    private async _revealClient(session: string, machine: Machine | undefined, current: () => boolean): Promise<void> {
+        const target = await findHerdrTarget(session, this._cancellable);
+        if (!current()) {
+            return;
+        }
+        if (target.window) {
+            Main.activateWindow(target.window, global.display.get_current_time_roundtrip());
+        }
+        if (!target.terminal) {
+            if (!target.window) {
+                Main.notify('Herdr PiP', _('Could not identify a unique window for the Herdr client.'));
+            }
+            return;
+        }
+        const workspace = await revealTerminal(target.terminal, machine?.id ?? '', session, this._cancellable).catch(
+            () => null,
+        );
+        if (!current()) {
+            return;
+        }
+        if (workspace === null) {
+            Main.notify('Herdr PiP', _('Check Herdr PiP Terminal in code-server and select the machine manually.'));
+        } else if (!target.window) {
+            const browser = codeServerWindow(workspace);
+            if (browser) {
+                Main.activateWindow(browser, global.display.get_current_time_roundtrip());
+            } else {
+                Main.notify('Herdr PiP', _('Keep code-server in the active tab of a separate browser window.'));
+            }
+        }
     }
 
     private _appearance(): Appearance {
+        const [valid, color] = Cogl.Color.from_string(this._settings.get_string('badge-color').trim());
+        const {red, green, blue} = valid
+            ? color
+            : Cogl.Color.from_string(
+                  this._settings.settings_schema.get_key('badge-color').get_default_value().deepUnpack<string>(),
+              )[1];
         return {
             size: this._settings.get_uint('badge-size'),
-            color: this._settings.get_string('badge-color'),
+            color: [red, green, blue],
             opacity: this._settings.get_uint('badge-opacity'),
-            dot: this._settings.get_boolean('badge-dot'),
+            cells: this._settings.get_boolean('badge-dot'),
             ring: this._settings.get_boolean('badge-ring'),
         };
     }

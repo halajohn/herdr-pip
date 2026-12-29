@@ -54,6 +54,8 @@ if [ -n "${HERDR_PIP_DEVKIT:-}" ]; then
     WAYLAND_DISPLAY="$HERDR_PIP_HOST_WAYLAND" gnome-shell --devkit --wayland --no-x11 \
         --wayland-display "$display" >"$log" 2>&1 &
 else
+    # The virtual pointer can trigger the hot corner and leave Overview holding the grab.
+    gsettings set org.gnome.desktop.interface enable-hot-corners false
     monitors=()
     for size in ${HERDR_PIP_MONITORS:-1920x1080}; do
         monitors+=(--virtual-monitor "$size")

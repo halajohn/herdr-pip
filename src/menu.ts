@@ -4,7 +4,7 @@ import St from 'gi://St';
 import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {durationText, menuOrder, showProjects, statusName, summaryText} from './herdr.ts';
+import {agentText, durationText, menuOrder, showProjects, statusName, summaryText} from './herdr.ts';
 import type {Agent, Summary} from './herdr.ts';
 
 export type OnFocus = (agent: Agent) => void;
@@ -30,7 +30,7 @@ function fillAgents(section: PopupMenu.PopupMenuSection, summary: Summary, onFoc
     const projects = showProjects(summary.agents);
     const ages: AgeLabel[] = [];
     for (const agent of menuOrder(summary.agents)) {
-        const item = new PopupMenu.PopupMenuItem(agent.title ? `${agent.agent} · ${agent.title}` : agent.agent);
+        const item = new PopupMenu.PopupMenuItem(agentText(agent, summary.sources ? _('Local') : ''));
         if (projects && agent.project) {
             item.insert_child_below(sideLabel(agent.project, 'herdr-pip-project'), item.label);
         }
@@ -49,6 +49,19 @@ function fillAgents(section: PopupMenu.PopupMenuSection, summary: Summary, onFoc
             onFocus(agent);
         });
         section.addMenuItem(item);
+    }
+    for (const {machine, kind, count} of summary.sources ?? []) {
+        if (count > 0) {
+            continue;
+        }
+        const state =
+            kind === 'agents' ? _('No agents running') : kind === 'waiting' ? _('Checking Herdr…') : _('Unavailable');
+        section.addMenuItem(
+            new PopupMenu.PopupMenuItem(`[${machine?.label ?? _('Local')}] ${state}`, {reactive: false}),
+        );
+    }
+    if (summary.discoveryFailed === true) {
+        section.addMenuItem(new PopupMenu.PopupMenuItem(_('Could not list saved machines'), {reactive: false}));
     }
     return ages;
 }

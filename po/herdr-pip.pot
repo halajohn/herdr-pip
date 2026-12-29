@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: herdr-pip\n"
 "Report-Msgid-Bugs-To: https://github.com/hungify/herdr-pip/issues\n"
-"POT-Creation-Date: 2026-11-02 20:41+0700\n"
+"POT-Creation-Date: 2026-12-28 22:35+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -27,6 +27,10 @@ msgid "(+%d more)"
 msgstr ""
 
 #: build/herdr-pip@hungify/extension.js
+msgid "Herdr could not focus the selected agent."
+msgstr ""
+
+#: build/herdr-pip@hungify/extension.js
 msgid "herdr was not found in PATH or ~/.local/bin"
 msgstr ""
 
@@ -35,7 +39,16 @@ msgid "Could not start herdr. See the Shell log for details."
 msgstr ""
 
 #: build/herdr-pip@hungify/extension.js
-msgid "Herdr is not open in a terminal window. Run herdr in a terminal first."
+msgid "Could not identify a unique window for the Herdr client."
+msgstr ""
+
+#: build/herdr-pip@hungify/extension.js
+msgid ""
+"Check Herdr PiP Terminal in code-server and select the machine manually."
+msgstr ""
+
+#: build/herdr-pip@hungify/extension.js
+msgid "Keep code-server in the active tab of a separate browser window."
 msgstr ""
 
 #: build/herdr-pip@hungify/herdr.js
@@ -58,7 +71,7 @@ msgstr ""
 msgid "unknown"
 msgstr ""
 
-#: build/herdr-pip@hungify/herdr.js
+#: build/herdr-pip@hungify/herdr.js build/herdr-pip@hungify/menu.js
 msgid "No agents running"
 msgstr ""
 
@@ -70,7 +83,7 @@ msgstr ""
 msgid "herdr command not found"
 msgstr ""
 
-#: build/herdr-pip@hungify/herdr.js
+#: build/herdr-pip@hungify/herdr.js build/herdr-pip@hungify/menu.js
 msgid "Checking Herdr…"
 msgstr ""
 
@@ -86,6 +99,18 @@ msgstr ""
 
 #: build/herdr-pip@hungify/indicator.js
 msgid "Settings"
+msgstr ""
+
+#: build/herdr-pip@hungify/menu.js
+msgid "Local"
+msgstr ""
+
+#: build/herdr-pip@hungify/menu.js
+msgid "Unavailable"
+msgstr ""
+
+#: build/herdr-pip@hungify/menu.js
+msgid "Could not list saved machines"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
@@ -143,11 +168,11 @@ msgid "Look"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
-msgid "Diameter in pixels"
+msgid "Size"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
-msgid "Size"
+msgid "Target grid width in pixels"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
@@ -163,21 +188,22 @@ msgid "Percent"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
-msgid "Attention dot"
-msgstr ""
-
-#: build/herdr-pip@hungify/prefs.js
-msgid "Red when an agent is blocked, green when one is done"
-msgstr ""
-
-#: build/herdr-pip@hungify/prefs.js
-msgid "Progress ring"
+msgid "Agent grid"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
 msgid ""
-"Spins while an agent works, fills green when one is done, pulses red when "
-"one is blocked"
+"One square per agent in menu order, from left to right and top to bottom"
+msgstr ""
+
+#: build/herdr-pip@hungify/prefs.js
+msgid "Progress border"
+msgstr ""
+
+#: build/herdr-pip@hungify/prefs.js
+msgid ""
+"Moves around the grid while an agent works, fills green when done and pulses "
+"red when blocked"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
@@ -240,8 +266,8 @@ msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
 msgid ""
-"Follows herdr's event stream, and polls \"herdr agent list\" when it is not "
-"available."
+"Local agents use the event stream when available. Remote agents update by "
+"polling."
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
@@ -249,11 +275,19 @@ msgid "Session, empty for the default (Enter to apply)"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
+msgid "Include saved machines"
+msgstr ""
+
+#: build/herdr-pip@hungify/prefs.js
+msgid "Poll all enabled SSH machines using their saved Herdr sessions"
+msgstr ""
+
+#: build/herdr-pip@hungify/prefs.js
 msgid "Poll interval"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js
-msgid "Seconds, without the event stream"
+msgid "Seconds between polls"
 msgstr ""
 
 #: build/herdr-pip@hungify/prefs.js

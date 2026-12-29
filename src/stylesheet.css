@@ -3,8 +3,8 @@
   padding: 0 6px;
   font-size: 0.85em;
   font-weight: bold;
-  color: #ffffff;
-  background-color: #5e5c64;
+  color: #090a0e;
+  background-color: #808491;
 }
 
 .herdr-pip-project,
@@ -21,24 +21,34 @@
 }
 
 .herdr-pip-blocked {
-  background-color: #c01c28;
+  background-color: #ff605e;
 }
 .herdr-pip-done {
-  background-color: #26a269;
+  background-color: #b5f565;
 }
 .herdr-pip-working {
-  background-color: #1c71d8;
+  background-color: #3c6de6;
+  color: #ffffff;
 }
-.herdr-pip-idle,
-.herdr-pip-unknown {
-  background-color: #5e5c64;
+
+/* Use the gap for contrast against custom backgrounds, keeping all 6px of a dense cell. */
+.herdr-pip-cell {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
+}
+
+.herdr-pip-cell.herdr-pip-idle,
+.herdr-pip-cell.herdr-pip-unknown {
+  border: 1px solid #808491;
+}
+
+.herdr-pip-shadow-box {
+  /* Allow for the full blur, spread and vertical offset of the hover shadow. */
+  padding: 28px;
 }
 
 .herdr-pip-overlay {
-  color: #ffffff;
-  font-weight: 800;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  border: 2px solid rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.43);
+  border-radius: 3px;
   box-shadow: 0 3px 10px 1px rgba(0, 0, 0, 0.55);
 }
 
@@ -53,8 +63,6 @@
 }
 
 .herdr-pip-overlay.herdr-pip-inactive {
-  color: rgba(255, 255, 255, 0.6);
-  text-shadow: none;
   border-color: rgba(255, 255, 255, 0.35);
   box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.35);
 }
@@ -62,11 +70,6 @@
 .herdr-pip-overlay.herdr-pip-inactive:hover,
 .herdr-pip-overlay.herdr-pip-inactive:focus {
   border-color: rgba(255, 255, 255, 0.7);
-}
-
-.herdr-pip-dot {
-  border: 2px solid #ffffff;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.5);
 }
 
 .herdr-pip-indicator-icon {
@@ -88,10 +91,10 @@
 }
 
 .herdr-pip-toast-blocked {
-  border-color: #c01c28;
+  border-color: #ff605e;
 }
 .herdr-pip-toast-done {
-  border-color: #26a269;
+  border-color: #b5f565;
 }
 
 .herdr-pip-toast-label {

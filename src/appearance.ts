@@ -1,4 +1,5 @@
 import type {Status} from './herdr.ts';
+import type {RingStatus} from './ring.ts';
 
 export const SIZE = {min: 24, max: 96} as const;
 export const OPACITY = {min: 10, max: 100} as const;
@@ -7,47 +8,12 @@ export const APPEARANCE_KEYS = ['badge-size', 'badge-color', 'badge-opacity', 'b
 
 type Rgb = [number, number, number];
 
-const DEFAULT_RGB: Rgb = [53, 132, 228];
-
 export interface Appearance {
     size: number;
-    color: string;
+    color: Rgb;
     opacity: number;
-    dot: boolean;
+    cells: boolean;
     ring: boolean;
-}
-
-export function parseColor(text: string): Rgb | null {
-    const s = text.trim().toLowerCase();
-    if (/^#[0-9a-f]{3}$/.test(s)) {
-        const [r, g, b] = s.slice(1);
-        return [hex(`${r}${r}`), hex(`${g}${g}`), hex(`${b}${b}`)];
-    }
-    if (/^#[0-9a-f]{6}$/.test(s)) {
-        return [hex(s.slice(1, 3)), hex(s.slice(3, 5)), hex(s.slice(5, 7))];
-    }
-    const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*[\d.]+\s*)?\)$/.exec(s);
-    if (rgb) {
-        return [channel(rgb[1]), channel(rgb[2]), channel(rgb[3])];
-    }
-    return null;
-}
-
-function hex(digits: string): number {
-    return parseInt(digits, 16);
-}
-
-function channel(digits: string | undefined): number {
-    return Math.min(255, Number(digits ?? 0));
-}
-
-const FONT_SCALE = 0.42;
-
-export function shade([r, g, b]: Rgb, amount: number): Rgb {
-    const target = amount > 0 ? 255 : 0;
-    const t = Math.min(1, Math.abs(amount));
-    const mix = (c: number) => Math.round(c + (target - c) * t);
-    return [mix(r), mix(g), mix(b)];
 }
 
 export function grayscale([r, g, b]: Rgb): Rgb {
@@ -57,41 +23,50 @@ export function grayscale([r, g, b]: Rgb): Rgb {
 
 const INACTIVE_ALPHA = 0.6;
 
-const rgba = ([r, g, b]: Rgb, alpha: number) => `rgba(${r}, ${g}, ${b}, ${alpha})`;
-
-export function badgeStyle(
-    {size, color, opacity}: Pick<Appearance, 'size' | 'color' | 'opacity'>,
-    inactive = false,
-): string {
-    const parsed = parseColor(color) ?? DEFAULT_RGB;
-    const base = inactive ? grayscale(parsed) : parsed;
+export function badgeStyle({color, opacity}: Pick<Appearance, 'color' | 'opacity'>, inactive = false): string {
+    const [r, g, b] = inactive ? grayscale(color) : color;
     const alpha = Math.round(opacity * (inactive ? INACTIVE_ALPHA : 1)) / 100;
-    return (
-        [
-            `width: ${size}px`,
-            `height: ${size}px`,
-            `border-radius: ${size / 2}px`,
-            `font-size: ${Math.round(size * FONT_SCALE)}px`,
-            `background-color: ${rgba(base, alpha)}`,
-            'background-gradient-direction: vertical',
-            `background-gradient-start: ${rgba(shade(base, 0.25), alpha)}`,
-            `background-gradient-end: ${rgba(shade(base, -0.2), alpha)}`,
-        ].join('; ') + ';'
-    );
+    return `background-color: rgba(${r}, ${g}, ${b}, ${alpha});`;
 }
 
-export function dotStyle(size: number): string {
-    const px = Math.max(8, Math.round(size / 4));
-    return `width: ${px}px; height: ${px}px; border-radius: ${px * 2}px;`;
+interface AgentGrid {
+    width: number;
+    height: number;
+    cellSize: number;
+    cells: {status: Status; x: number; y: number}[];
+}
+
+const PADDING = 3;
+const GAP = 2;
+const MIN_CELL = 6;
+
+export function agentGrid(size: number, statuses: readonly Status[]): AgentGrid {
+    // Keep an empty badge clickable. The most balanced grid minimizes columns + rows.
+    const count = Math.max(1, statuses.length);
+    const columns = Math.ceil(Math.sqrt(count));
+    const rows = Math.ceil(count / columns);
+    // A single agent gets the same square as a pair. Dense grids grow once cells reach their minimum.
+    const available = size - 2 * PADDING + GAP;
+    const cellSize = Math.max(MIN_CELL, Math.floor(available / Math.max(2, columns)) - GAP);
+    const step = cellSize + GAP;
+    return {
+        width: 2 * PADDING + columns * step - GAP,
+        height: 2 * PADDING + rows * step - GAP,
+        cellSize,
+        cells: statuses.map((status, index) => ({
+            status,
+            x: PADDING + (index % columns) * step,
+            y: PADDING + Math.floor(index / columns) * step,
+        })),
+    };
 }
 
 export const RING_WIDTH = 2;
 export const RING_GAP = 2;
 
-export const STATUS_RGB: Record<Status, Rgb> = {
-    blocked: [224, 27, 36],
-    done: [46, 194, 126],
-    working: [98, 160, 234],
-    idle: [154, 153, 150],
-    unknown: [154, 153, 150],
+// Keep the Cairo progress border in sync with the status colors in stylesheet.css.
+export const RING_RGB: Record<RingStatus, Rgb> = {
+    blocked: [255, 96, 94],
+    done: [181, 245, 101],
+    working: [60, 109, 230],
 };

@@ -167,23 +167,23 @@ export default class HerdrPipPreferences extends ExtensionPreferences {
 
         const look = new Adw.PreferencesGroup({title: _('Look')});
         page.add(look);
-        look.add(spinRow(settings, 'badge-size', _('Size'), _('Diameter in pixels'), SIZE.min, SIZE.max));
+        look.add(spinRow(settings, 'badge-size', _('Size'), _('Target grid width in pixels'), SIZE.min, SIZE.max));
         look.add(colorRow(settings, 'badge-color', _('Background color')));
         look.add(spinRow(settings, 'badge-opacity', _('Background opacity'), _('Percent'), OPACITY.min, OPACITY.max));
         look.add(
             switchRow(
                 settings,
                 'badge-dot',
-                _('Attention dot'),
-                _('Red when an agent is blocked, green when one is done'),
+                _('Agent grid'),
+                _('One square per agent in menu order, from left to right and top to bottom'),
             ),
         );
         look.add(
             switchRow(
                 settings,
                 'badge-ring',
-                _('Progress ring'),
-                _('Spins while an agent works, fills green when one is done, pulses red when one is blocked'),
+                _('Progress border'),
+                _('Moves around the grid while an agent works, fills green when done and pulses red when blocked'),
             ),
         );
         look.add(resetRow(settings, APPEARANCE_KEYS, _('Default look'), ''));
@@ -220,7 +220,7 @@ export default class HerdrPipPreferences extends ExtensionPreferences {
 
         const status = new Adw.PreferencesGroup({
             title: _('Herdr'),
-            description: _('Follows herdr\'s event stream, and polls "herdr agent list" when it is not available.'),
+            description: _('Local agents use the event stream when available. Remote agents update by polling.'),
         });
         page.add(status);
 
@@ -234,8 +234,14 @@ export default class HerdrPipPreferences extends ExtensionPreferences {
         });
         status.add(session);
         status.add(
-            spinRow(settings, 'poll-interval', _('Poll interval'), _('Seconds, without the event stream'), 1, 300),
+            switchRow(
+                settings,
+                'include-machines',
+                _('Include saved machines'),
+                _('Poll all enabled SSH machines using their saved Herdr sessions'),
+            ),
         );
+        status.add(spinRow(settings, 'poll-interval', _('Poll interval'), _('Seconds between polls'), 1, 300));
         status.add(switchRow(settings, 'show-indicator', _('Also show in the top bar')));
         return Promise.resolve();
     }

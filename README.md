@@ -1,28 +1,65 @@
 # herdr-pip
 
-A floating badge for [Herdr](https://herdr.dev) on **GNOME Shell 50 (Wayland)**. It shows agent status over any
+A floating badge for [Herdr](https://herdr.dev) on **GNOME Shell 50 and 51 (Wayland)**. It shows agent status over any
 window, fullscreen ones included. Click it, pick an agent, and you land in your own Herdr terminal window on that
 agent.
 
-Status: works on GNOME Shell 50.6 (Fedora 44) with herdr 0.9.5.
+Tested on GNOME Shell 50.6 (Fedora 44) with herdr 0.9.5. The headless smoke tests also pass on GNOME Shell 51.0
+(Ubuntu 26.10) with a simulated herdr.
 
 ## Features
 
-- **Badge**: an "H" circle that stays above fullscreen windows. A ring shows status changes (blue spin: working,
-  green fill: done, red pulse: blocked) and a dot shows that an agent is blocked (red) or done (green). Drag it
-  anywhere, also to another monitor. It turns grey when herdr is not running, not found or fails.
+- The **badge** stays above fullscreen windows. Each agent has one square in a compact grid, in menu order
+  from left to right and top to bottom. On the default charcoal background, coral red means blocked,
+  lime green means done and royal blue means working. Idle and unknown agents have hollow grey squares.
+  The menu uses the same colors. The border shows a moving blue segment for working, fills green for done
+  and pulses red for blocked.
+  Drag the badge onto another monitor or over a panel, including a bottom taskbar. Clicks inside the badge
+  go to the badge. Its menu and toasts can also overlap panels. If there is too little space below the
+  badge, the menu opens beside it when possible. Reset the badge position in preferences to return to
+  the top-right corner of the work area.
+  It turns grey when herdr is not running, not found or fails.
 - **Agent menu**: click the badge or press `Super+Shift+H`. Picking an agent runs `herdr agent focus <pane>` and
   raises the terminal window where your herdr client runs. No terminal is launched. Agents are listed blocked first,
   then done, working and idle, the longest waiting first, with how long each has been in its status (counted from
   when the extension saw the change) and, when they span several projects, the project (last directory of the
   agent's working directory).
 - **Toasts** next to the badge when an agent is done or blocked. Click one to jump to that agent.
-- **Live updates** from herdr's event stream on its API socket. Polling `herdr agent list` takes over (every
+- **Saved machines** can share one badge with local agents. Enable **Herdr → Include saved machines** in
+  `gnome-extensions prefs herdr-pip@hungify` to poll the SSH profiles added with `herdr machine add`.
+- **Live updates** from the local herdr event stream on its API socket. Polling `herdr agent list` takes over (every
   `poll-interval` seconds) whenever the stream is not connected.
 - **Sound** from the system sound theme when an agent is blocked (optionally also when one is done). Toasts and
   sounds stay quiet while GNOME's Do Not Disturb is on; the badge keeps updating.
 - Optional top bar icon. Settings: `gnome-extensions prefs herdr-pip@hungify`.
 - D-Bus `OpenMenu` / `Focus` for when a fullscreen app blocks the shortcut: `scripts/call.sh OpenMenu`.
+
+## Saved machines
+
+This option is off by default. When enabled, the extension reads `herdr machine list --json` every poll interval
+(5 seconds by default) and runs `herdr --machine ID agent list` for each enabled machine, including those not
+selected in the terminal. The local session setting applies only to Local. Each machine uses its own saved session.
+
+The badge totals all reachable agents. The menu shows the source beside each agent and lists empty or unavailable
+machines separately. Remote notifications include the machine name. Clicking a remote agent runs
+`herdr --machine ID agent focus PANE`. This focuses the pane on that server. To switch the machine displayed
+in your terminal, select it in Herdr or use the code-server companion below. D-Bus `Focus` targets Local.
+
+If a machine is unavailable, check `herdr machine status ID --json` in a terminal. The extension retries on later
+polls and leaves SSH authentication and remote server setup to Herdr.
+
+## Herdr in code-server
+
+If you run Herdr in a local code-server integrated terminal, follow the
+[Herdr PiP Terminal installation instructions](https://github.com/halajohn/code-server-herdr-pip#install)
+to install the companion under the same Linux account as GNOME. It shows the existing terminal and
+switches between Local and saved machines when you click an agent. Keep code-server as the active tab
+in a separate browser window so GNOME can identify and raise that window by its title.
+
+Reload the code-server tab after installation. Run `herdr` directly in a trusted workspace's integrated
+terminal and leave it in the foreground. Use one Herdr client per session. Switching machines uses the
+default Herdr picker shortcut (`Ctrl+B`, then lowercase `w`). If you remapped the shortcut, or if the
+companion cannot confirm the picker, select the machine manually. Tested with Herdr 0.9.5 and code-server 4.151.0.
 
 ## Install
 
@@ -43,8 +80,9 @@ ends up with old code and a new schema, and shows State: ERROR until you log out
 
 Uninstall: `gnome-extensions uninstall herdr-pip@hungify`.
 
-If State is ERROR, see the error with `journalctl --user -b -o cat | grep -A4 herdr-pip@hungify`. If the extension
-is not listed at all, check that `shell-version` in `src/metadata.json` matches `gnome-shell --version`.
+If the state is `OUT OF DATE`, compare the major version from `gnome-shell --version` with `shell-version` in
+`src/metadata.json`. If your version is listed, rebuild and install the zip, then log out and back in.
+For `ERROR`, check `journalctl --user -b -o cat | grep -A4 herdr-pip@hungify`.
 
 ## Development
 
@@ -88,8 +126,7 @@ screenshots and inject clicks through it, so remove it when done (`scripts/dev-i
 
 - The herdr window is found through `/proc` process ancestry. It is not found when herdr runs inside tmux, screen or
   ssh, in a Flatpak terminal, or under gnome-terminal-server.
-- Over a fullscreen window the badge sits one top-bar height below the screen edge. It does not cover a fullscreen
-  window on another monitor.
+- The badge appears on one monitor at a time, even when another monitor has a fullscreen window.
 
 ## Roadmap
 

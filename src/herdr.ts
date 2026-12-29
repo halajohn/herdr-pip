@@ -1,9 +1,17 @@
 const STATUSES = ['blocked', 'done', 'working', 'idle', 'unknown'] as const;
 export type Status = (typeof STATUSES)[number];
 
-export const ATTENTION: readonly Status[] = ['blocked', 'done'];
+function needsAttention(status: Status) {
+    return status === 'blocked' || status === 'done';
+}
+
+export interface Machine {
+    id: string;
+    label: string;
+}
 
 export interface Agent {
+    machine?: Machine;
     agent: string;
     status: Status;
     statusLabel: string;
@@ -25,9 +33,11 @@ export interface Summary {
     parts: StatusCount[];
     attention: boolean;
     message: string;
+    sources?: {machine: Machine | null; kind: Summary['kind']; count: number}[];
+    discoveryFailed?: boolean;
 }
 
-interface PollResult {
+export interface PollResult {
     exitOk?: boolean;
     stdout?: string;
     stderr?: string;
@@ -69,12 +79,41 @@ function firstText(values: readonly unknown[], fallback: string): string {
     return fallback;
 }
 
+const CLI_ID = /^[^-\s]\S*$/;
+
 export function isPaneId(paneId: string): boolean {
-    return /^[^-\s]\S*$/.test(paneId);
+    return CLI_ID.test(paneId);
+}
+
+export function parseMachines(text: string): Machine[] | null {
+    const rows = parseJson(text);
+    if (!Array.isArray(rows)) {
+        return null;
+    }
+    const machines = new Map<string, Machine>();
+    for (const row of rows as unknown[]) {
+        if (!isRecord(row) || row['enabled'] !== true) {
+            continue;
+        }
+        const id = str(row['id'], '');
+        if (CLI_ID.test(id) && !machines.has(id)) {
+            machines.set(id, {id, label: firstText([row['label']], id)});
+        }
+    }
+    return [...machines.values()];
+}
+
+export function agentArgs(session: string, machine?: Machine): string[] {
+    if (machine) {
+        return ['--machine', machine.id, 'agent'];
+    }
+    return [...(session ? [`--session=${session}`] : []), 'agent'];
 }
 
 const NOT_CLIENT = new Set([
     'server',
+    'remote-client-bridge',
+    'remote-api-bridge',
     'agent',
     'pane',
     'workspace',
@@ -116,7 +155,7 @@ export function isHerdrClient(argv: readonly string[], session = ''): boolean {
         return false;
     }
     const args = argv.slice(start + 1);
-    if (args.includes('--remote') || args.includes('--machine')) {
+    if (args.some(arg => /^--(?:remote|machine)(?:=|$)/.test(arg))) {
         return false;
     }
 
@@ -201,22 +240,29 @@ export function countByStatus(agents: readonly Agent[]): Record<Status, number> 
     return counts;
 }
 
-export function summarize({exitOk = false, stdout = '', stderr = '', missing = false}: PollResult): Summary {
+function agentSummary(agents: Agent[]): Summary {
+    const counts = countByStatus(agents);
+    const parts = STATUSES.filter(s => counts[s] > 0).map(s => ({status: s, count: counts[s]}));
+    return {
+        kind: 'agents',
+        agents,
+        parts,
+        attention: parts.some(p => needsAttention(p.status)),
+        message: '',
+    };
+}
+
+export function summarize(
+    {exitOk = false, stdout = '', stderr = '', missing = false}: PollResult,
+    machine?: Machine,
+): Summary {
     if (missing) {
         return {kind: 'missing', agents: [], parts: [], attention: false, message: ''};
     }
 
     const agents = exitOk ? parseAgentList(stdout) : null;
     if (agents) {
-        const counts = countByStatus(agents);
-        const parts = STATUSES.filter(s => counts[s] > 0).map(s => ({status: s, count: counts[s]}));
-        return {
-            kind: 'agents',
-            agents,
-            parts,
-            attention: ATTENTION.some(s => counts[s] > 0),
-            message: '',
-        };
+        return agentSummary(machine ? agents.map(a => ({...a, machine})) : agents);
     }
 
     const error = parseError(stderr) ?? parseError(stdout);
@@ -233,6 +279,27 @@ export function summarize({exitOk = false, stdout = '', stderr = '', missing = f
 }
 
 export const WAITING: Summary = {kind: 'waiting', agents: [], parts: [], attention: false, message: ''};
+
+export interface Remote {
+    machine: Machine;
+    summary: Summary;
+}
+
+export function combineSummaries(local: Summary, remotes: readonly Remote[] | null): Summary {
+    if (!remotes) {
+        return {...local, discoveryFailed: true};
+    }
+    if (!remotes.length) {
+        return local;
+    }
+    const all = [{machine: null, summary: local}, ...remotes];
+    const agents = all.flatMap(({summary}) => summary.agents);
+    const result = all.some(({summary}) => summary.kind === 'agents') ? agentSummary(agents) : local;
+    return {
+        ...result,
+        sources: all.map(({machine, summary}) => ({machine, kind: summary.kind, count: summary.agents.length})),
+    };
+}
 
 export type Gettext = (text: string) => string;
 
@@ -271,19 +338,20 @@ export function summaryText(summary: Summary, _: Gettext = untranslated): string
 }
 
 export function urgentStatus(summary: Summary): Status | null {
-    return summary.parts.find(p => ATTENTION.includes(p.status))?.status ?? null;
+    return summary.parts.find(p => needsAttention(p.status))?.status ?? null;
 }
 
-export function newAttention(prev: readonly Agent[] | null, agents: readonly Agent[]): Agent[] {
-    if (!prev) {
-        return [];
-    }
-    const before = new Map(prev.map(a => [a.paneId, a.status]));
-    return agents.filter(a => ATTENTION.includes(a.status) && before.get(a.paneId) !== a.status);
+export function agentText(agent: Pick<Agent, 'agent' | 'title' | 'machine'>, local = ''): string {
+    const name = agent.title ? `${agent.agent} · ${agent.title}` : agent.agent;
+    const label = agent.machine?.label ?? local;
+    return label ? `[${label}] ${name}` : name;
 }
 
-export function attentionText(agent: Pick<Agent, 'agent' | 'title' | 'status'>, _: Gettext = untranslated): string {
-    const who = agent.title ? `${agent.agent} · ${agent.title}` : agent.agent;
+export function attentionText(
+    agent: Pick<Agent, 'agent' | 'title' | 'status' | 'machine'>,
+    _: Gettext = untranslated,
+): string {
+    const who = agentText(agent);
     return (agent.status === 'blocked' ? _('%s needs you') : _('%s is done')).replace('%s', who);
 }
 
@@ -291,37 +359,62 @@ export function badgeWanted(mode: string, summary: Summary): boolean {
     return mode === 'always' || (mode === 'attention' && summary.attention);
 }
 
-export function toastAgents(
-    prev: readonly Agent[] | null,
-    agents: readonly Agent[],
-    enabled: {done: boolean; blocked: boolean},
-): Agent[] {
-    return newAttention(prev, agents).filter(a => (a.status === 'blocked' ? enabled.blocked : enabled.done));
+export function toastAgents(changed: readonly Agent[], enabled: {done: boolean; blocked: boolean}): Agent[] {
+    return changed.filter(({status}) => needsAttention(status) && enabled[status]);
 }
 
 export function pickHerdrWindow<T>(windows: readonly T[], title: (window: T) => string | null): T | null {
     return windows.find(w => /herdr/i.test(title(w) ?? '')) ?? windows[0] ?? null;
 }
 
-export function alertSound(fresh: readonly Agent[], mode: string): 'blocked' | 'done' | null {
+export function isCodeServerPtyHost(argv: readonly string[]): boolean {
+    return argv.includes('--type=ptyHost') && argv.some(arg => arg.includes('/code-server/'));
+}
+
+export function pickCodeServerWindow<T>(
+    windows: readonly T[],
+    title: (window: T) => string | null,
+    workspace: string,
+): T | null {
+    const candidates = windows.filter(w => /(?:^|\s[-–—·]\s)code-server(?:$|\s[-–—·]\s)/i.test(title(w) ?? ''));
+    if (candidates.length === 1) {
+        return candidates[0] ?? null;
+    }
+    const matches = candidates.filter(
+        w => workspace !== '' && (title(w) ?? '').split(/\s[-–—·]\s/).includes(workspace),
+    );
+    return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
+export function alertSound(changed: readonly Agent[], mode: string): 'blocked' | 'done' | null {
     if (mode === 'never') {
         return null;
     }
-    if (fresh.some(a => a.status === 'blocked')) {
+    if (changed.some(a => a.status === 'blocked')) {
         return 'blocked';
     }
-    return mode === 'attention' && fresh.some(a => a.status === 'done') ? 'done' : null;
+    return mode === 'attention' && changed.some(a => a.status === 'done') ? 'done' : null;
 }
 
-export function stampSince(prev: readonly Agent[] | null, agents: readonly Agent[], now: number): Agent[] {
-    if (!prev) {
-        return agents.map(a => ({...a, since: null}));
-    }
-    const before = new Map(prev.map(a => [a.paneId, a]));
-    return agents.map(a => {
+// Compare snapshots from one server. The first snapshot establishes a silent baseline.
+export function trackAgents(
+    prev: readonly Agent[] | null,
+    current: readonly Agent[],
+    now: number,
+): {agents: Agent[]; changed: Agent[]} {
+    const before = new Map(prev?.map(a => [a.paneId, a]));
+    const agents: Agent[] = [];
+    const changed: Agent[] = [];
+    for (const a of current) {
         const old = before.get(a.paneId);
-        return {...a, since: old?.status === a.status ? old.since : now};
-    });
+        const isChange = prev !== null && old?.status !== a.status;
+        const agent = {...a, since: isChange ? now : (old?.since ?? null)};
+        agents.push(agent);
+        if (isChange) {
+            changed.push(agent);
+        }
+    }
+    return {agents, changed};
 }
 
 export function menuOrder(agents: readonly Agent[]): Agent[] {

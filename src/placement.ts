@@ -1,11 +1,14 @@
-const MARGIN = 12;
+const DEFAULT_MARGIN = 12;
 const TOAST_GAP = 8;
 
-export interface Rect {
-    x: number;
-    y: number;
+interface Size {
     width: number;
     height: number;
+}
+
+export interface Rect extends Size {
+    x: number;
+    y: number;
 }
 
 export type Position = [number, number];
@@ -17,36 +20,60 @@ export function clampInto(x: number, y: number, width: number, height: number, a
     ];
 }
 
-function free(size: number, area: Rect): [number, number] {
-    return [area.width - size - 2 * MARGIN, area.height - size - 2 * MARGIN];
+export function inset({x, y, width, height}: Rect, margin: number): Rect {
+    return {x: x + margin, y: y + margin, width: width - 2 * margin, height: height - 2 * margin};
 }
 
-export function positionToXY([fx, fy]: Position, size: number, area: Rect): [number, number] {
-    const [freeX, freeY] = free(size, area);
-    const x = fx < 0 ? freeX : Math.min(1, fx) * freeX;
-    const y = fy < 0 ? 0 : Math.min(1, fy) * freeY;
-    return [Math.round(area.x + MARGIN + x), Math.round(area.y + MARGIN + y)];
+export function positionToXY(
+    [fx, fy]: Position,
+    {width, height}: Size,
+    area: Rect,
+    workArea: Rect = area,
+): [number, number] {
+    // Only the default corner avoids panels. Dragged positions span the monitor.
+    const x = fx < 0 ? workArea.x + workArea.width - width - DEFAULT_MARGIN : area.x + fx * (area.width - width);
+    const y = fy < 0 ? workArea.y + DEFAULT_MARGIN : area.y + fy * (area.height - height);
+    return clampInto(x, y, width, height, area);
 }
 
 function fraction(offset: number, room: number): number {
     return room > 0 ? Math.max(0, Math.min(1, offset / room)) : 0;
 }
 
-export function xyToPosition([x, y]: [number, number], size: number, area: Rect): Position {
-    const [freeX, freeY] = free(size, area);
-    return [fraction(x - area.x - MARGIN, freeX), fraction(y - area.y - MARGIN, freeY)];
+export function xyToPosition([x, y]: [number, number], size: Size, area: Rect): Position {
+    return [fraction(x - area.x, area.width - size.width), fraction(y - area.y, area.height - size.height)];
+}
+
+export function menuSide(
+    [x, y]: [number, number],
+    badge: Size,
+    menu: Size,
+    gap: number,
+    monitor: Rect,
+): 'below' | 'above' | 'left' | 'right' {
+    const below = monitor.y + monitor.height - y - badge.height;
+    if (below >= menu.height + gap) {
+        return 'below';
+    }
+    // At the bottom edge, open alongside the badge so it stays accessible.
+    const left = x - monitor.x;
+    const right = monitor.x + monitor.width - x - badge.width;
+    if (Math.max(left, right) >= menu.width + gap) {
+        return right >= left ? 'right' : 'left';
+    }
+    return y - monitor.y >= below ? 'above' : 'below';
 }
 
 export function toastXY(
     [bx, by]: [number, number],
-    size: number,
+    badge: Size,
     width: number,
     height: number,
-    area: Rect,
+    monitor: Rect,
 ): [number, number] {
-    const onRight = bx + size / 2 < area.x + area.width / 2;
-    const x = onRight ? bx + size + TOAST_GAP : bx - width - TOAST_GAP;
-    return clampInto(x, by + (size - height) / 2, width, height, area);
+    const onRight = bx + badge.width / 2 < monitor.x + monitor.width / 2;
+    const x = onRight ? bx + badge.width + TOAST_GAP : bx - width - TOAST_GAP;
+    return clampInto(x, by + (badge.height - height) / 2, width, height, monitor);
 }
 
 export function monitorAt(x: number, y: number, monitors: readonly Rect[]): number {

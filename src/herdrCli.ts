@@ -1,8 +1,8 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-import {summarize} from './herdr.ts';
-import type {Summary} from './herdr.ts';
+import {WAITING, agentArgs, parseMachines, summarize} from './herdr.ts';
+import type {Machine, PollResult, Remote, Summary} from './herdr.ts';
 
 const POLL_TIMEOUT_S = 10;
 
@@ -17,29 +17,31 @@ function findHerdr(): string | null {
 
 export type FocusResult = 'started' | 'not-found' | 'launch-failed';
 
-export class HerdrCli {
-    private readonly _session: () => string;
-    private readonly _onSummary: (summary: Summary) => void;
+// One in-flight command and timeout per source. A slow SSH request must never
+// hold up the local event stream or another machine.
+class HerdrPoll {
+    private readonly _args: () => string[];
+    private readonly _onResult: (result: PollResult) => void;
     private readonly _cancellable = new Gio.Cancellable();
-    private readonly _procs = new Set<Gio.Subprocess>();
     private _sourceId = 0;
     private _poll: Gio.Subprocess | null = null;
     private _killId = 0;
     private _again = false;
 
-    constructor(session: () => string, onSummary: (summary: Summary) => void) {
-        this._session = session;
-        this._onSummary = onSummary;
+    constructor(args: () => string[], onResult: (result: PollResult) => void) {
+        this._args = args;
+        this._onResult = onResult;
+    }
+
+    stop(): void {
+        this._stopTimer();
+        this._again = false;
+        this._dropPoll();
     }
 
     destroy(): void {
-        this._stopTimer();
+        this.stop();
         this._cancellable.cancel();
-        this._dropPoll();
-        for (const proc of this._procs) {
-            proc.force_exit();
-        }
-        this._procs.clear();
     }
 
     start(seconds: number, pollNow = true): void {
@@ -71,21 +73,20 @@ export class HerdrCli {
         if (this._poll) {
             return;
         }
-        const herdr = this.binary();
+        const herdr = findHerdr();
         if (herdr === null) {
-            this._onSummary(summarize({missing: true}));
+            this._onResult({missing: true});
             return;
         }
 
-        const session = this._session();
         let proc: Gio.Subprocess;
         try {
             proc = Gio.Subprocess.new(
-                [herdr, ...(session !== '' ? [`--session=${session}`] : []), 'agent', 'list'],
+                [herdr, ...this._args()],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
             );
         } catch (e) {
-            this._onSummary(summarize({exitOk: false, stderr: errorMessage(e)}));
+            this._onResult({exitOk: false, stderr: errorMessage(e)});
             return;
         }
         this._poll = proc;
@@ -96,66 +97,27 @@ export class HerdrCli {
         });
 
         proc.communicate_utf8_async(null, this._cancellable, (_source, res) => {
-            let summary: Summary;
+            let result: PollResult;
             try {
                 const [, stdout, stderr] = proc.communicate_utf8_finish(res) as [boolean, string | null, string | null];
-                summary = summarize({exitOk: proc.get_successful(), stdout: stdout ?? '', stderr: stderr ?? ''});
+                result = {exitOk: proc.get_successful(), stdout: stdout ?? '', stderr: stderr ?? ''};
             } catch (e) {
                 if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
                     return;
                 }
-                summary = summarize({exitOk: false, stderr: errorMessage(e)});
+                result = {exitOk: false, stderr: errorMessage(e)};
             }
             if (this._cancellable.is_cancelled() || this._poll !== proc) {
                 return;
             }
             this._clearKill();
             this._poll = null;
-            this._onSummary(summary);
+            this._onResult(result);
             if (this._again) {
                 this._again = false;
                 this.poll();
             }
         });
-    }
-
-    focus(paneId: string): FocusResult {
-        const herdr = this.binary();
-        if (herdr === null) {
-            return 'not-found';
-        }
-        const session = this._session();
-        let proc: Gio.Subprocess;
-        try {
-            proc = Gio.Subprocess.new(
-                [herdr, ...(session !== '' ? [`--session=${session}`] : []), 'agent', 'focus', paneId],
-                Gio.SubprocessFlags.STDOUT_SILENCE,
-            );
-        } catch (e) {
-            console.error(`herdr-pip: failed to run ${herdr[0] ?? '?'} agent focus: ${errorMessage(e)}`);
-            return 'launch-failed';
-        }
-        this._procs.add(proc);
-        proc.wait_check_async(this._cancellable, (_source, res) => {
-            this._procs.delete(proc);
-            try {
-                proc.wait_check_finish(res);
-            } catch (e) {
-                if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
-                    return;
-                }
-                console.error(`herdr-pip: agent focus ${paneId} failed: ${errorMessage(e)}`);
-            }
-        });
-        return 'started';
-    }
-
-    binary(): string | null {
-        return findHerdr();
-    }
-
-    session(): string {
-        return this._session();
     }
 
     private _dropPoll(): void {
@@ -176,5 +138,142 @@ export class HerdrCli {
             GLib.source_remove(this._sourceId);
             this._sourceId = 0;
         }
+    }
+}
+
+interface PolledRemote extends Remote {
+    poll: HerdrPoll;
+}
+
+export class HerdrCli {
+    readonly local: HerdrPoll;
+    private readonly _session: () => string;
+    private readonly _onSummary: (summary: Summary, remote?: Remote) => void;
+    private readonly _onMachinesChanged: () => void;
+    private readonly _discovery: HerdrPoll;
+    private _remotes: PolledRemote[] | null = [];
+    private readonly _cancellable = new Gio.Cancellable();
+    private readonly _procs = new Set<Gio.Subprocess>();
+
+    constructor(
+        session: () => string,
+        onSummary: (summary: Summary, remote?: Remote) => void,
+        onMachinesChanged: () => void,
+    ) {
+        this._session = session;
+        this._onSummary = onSummary;
+        this._onMachinesChanged = onMachinesChanged;
+        this.local = new HerdrPoll(
+            () => [...agentArgs(session()), 'list'],
+            result => {
+                onSummary(summarize(result));
+            },
+        );
+        this._discovery = new HerdrPoll(
+            () => ['machine', 'list', '--json'],
+            result => {
+                this._setMachines(result.exitOk === true ? parseMachines(result.stdout ?? '') : null);
+            },
+        );
+    }
+
+    get remotes(): readonly Remote[] | null {
+        return this._remotes;
+    }
+
+    setMachineInterval(seconds: number): void {
+        if (seconds > 0) {
+            this._discovery.start(seconds);
+        } else {
+            this._discovery.stop();
+            this._setMachines([]);
+        }
+    }
+
+    private _setMachines(machines: Machine[] | null): void {
+        const old = new Map(this._remotes?.map(remote => [remote.machine.id, remote]));
+        this._remotes =
+            machines?.map(machine => {
+                const existing = old.get(machine.id);
+                if (existing?.machine.label === machine.label) {
+                    old.delete(machine.id);
+                    return existing;
+                }
+                const remote: PolledRemote = {
+                    machine,
+                    summary: WAITING,
+                    poll: new HerdrPoll(
+                        () => [...agentArgs('', machine), 'list'],
+                        result => {
+                            this._onSummary(summarize(result, machine), remote);
+                        },
+                    ),
+                };
+                return remote;
+            }) ?? null;
+        for (const remote of old.values()) {
+            remote.poll.destroy();
+        }
+        this._onMachinesChanged();
+        for (const remote of this._remotes ?? []) {
+            remote.poll.poll();
+        }
+    }
+
+    destroy(): void {
+        this.local.destroy();
+        this._discovery.destroy();
+        for (const remote of this._remotes ?? []) {
+            remote.poll.destroy();
+        }
+        this._cancellable.cancel();
+        for (const proc of this._procs) {
+            proc.force_exit();
+        }
+        this._procs.clear();
+    }
+
+    focus(paneId: string, machine: Machine | undefined, onComplete: (ok: boolean) => void): FocusResult {
+        const herdr = this.binary();
+        if (herdr === null) {
+            return 'not-found';
+        }
+        if (machine && !this._remotes?.find(remote => remote.machine.id === machine.id)) {
+            return 'launch-failed';
+        }
+        let proc: Gio.Subprocess;
+        try {
+            proc = Gio.Subprocess.new(
+                [herdr, ...agentArgs(this._session(), machine), 'focus', paneId],
+                Gio.SubprocessFlags.STDOUT_SILENCE,
+            );
+        } catch (e) {
+            console.error(`herdr-pip: failed to run ${herdr} agent focus: ${errorMessage(e)}`);
+            return 'launch-failed';
+        }
+        this._procs.add(proc);
+        proc.wait_check_async(this._cancellable, (_source, res) => {
+            this._procs.delete(proc);
+            try {
+                proc.wait_check_finish(res);
+            } catch (e) {
+                if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
+                    return;
+                }
+                console.error(`herdr-pip: agent focus ${paneId} failed: ${errorMessage(e)}`);
+                onComplete(false);
+                return;
+            }
+            onComplete(true);
+        });
+        return 'started';
+    }
+
+    binary(): string | null {
+        return findHerdr();
+    }
+
+    session(): string {
+        return this._session();
     }
 }

@@ -1,41 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {RingQueue, SHOW_MS, ringArcs, ringEvents} from '../src/ring.ts';
-import type {Agent, Status} from '../src/herdr.ts';
+import {RingQueue, SHOW_MS, ringSegment} from '../src/ring.ts';
 
-const a = (paneId: string, status: Status): Agent => ({
-    agent: 'claude',
-    title: '',
-    paneId,
-    status,
-    statusLabel: '',
-    focused: false,
-    project: '',
-    since: null,
-});
-
-test('ringEvents: transitions into working, done or blocked; quiet on the first poll', () => {
-    assert.deepEqual(ringEvents(null, [a('p1', 'working')]), []);
-    assert.deepEqual(ringEvents([a('p1', 'idle')], [a('p1', 'working'), a('p2', 'done')]), [
-        {paneId: 'p1', status: 'working'},
-        {paneId: 'p2', status: 'done'},
+test('RingQueue ignores idle and unknown changes', () => {
+    const queue = new RingQueue();
+    queue.push([
+        {paneId: 'p1', status: 'idle'},
+        {paneId: 'p2', status: 'unknown'},
+        {paneId: 'p3', status: 'working'},
     ]);
-    assert.deepEqual(ringEvents([a('p1', 'working')], [a('p1', 'working')]), []);
-    assert.deepEqual(ringEvents([a('p1', 'done')], [a('p1', 'idle')]), []);
+    assert.deepEqual(queue.current(0, false), {status: 'working', since: 0});
+    assert.equal(queue.current(SHOW_MS, false), null);
 });
 
 test('RingQueue shows one event at a time, then falls back to spinning while working', () => {
     const q = new RingQueue();
     assert.equal(q.current(0, false), null);
-    assert.deepEqual(q.current(0, true), {kind: 'spin', status: 'working', since: 0});
+    assert.deepEqual(q.current(0, true), {status: 'working', since: 0});
 
     q.push([
         {paneId: 'p1', status: 'done'},
         {paneId: 'p2', status: 'blocked'},
     ]);
-    assert.deepEqual(q.current(1000, true), {kind: 'fill', status: 'done', since: 1000});
+    assert.deepEqual(q.current(1000, true), {status: 'done', since: 1000});
     assert.equal(q.current(1000 + SHOW_MS - 1, true)?.status, 'done');
-    assert.deepEqual(q.current(1000 + SHOW_MS, true), {kind: 'pulse', status: 'blocked', since: 1000 + SHOW_MS});
+    assert.deepEqual(q.current(1000 + SHOW_MS, true), {status: 'blocked', since: 1000 + SHOW_MS});
+    assert.deepEqual(q.current(1000 + 2 * SHOW_MS, true), {status: 'working', since: 0});
     assert.equal(q.current(1000 + 2 * SHOW_MS, false), null);
 });
 
@@ -51,17 +41,25 @@ test('RingQueue keeps only the latest pending event per agent', () => {
     assert.equal(q.current(2 * SHOW_MS, false), null);
 });
 
-test('ringArcs: spin rotates, fill grows to a full circle, pulse breathes', () => {
-    const [s0] = ringArcs({kind: 'spin', status: 'working', since: 0}, 0);
-    const [s1] = ringArcs({kind: 'spin', status: 'working', since: 0}, 300);
-    assert.ok(s0 && s1 && s1.start > s0.start);
+test('RingQueue keeps separate events for the same pane ID on different machines', () => {
+    const queue = new RingQueue();
+    queue.push([{paneId: 'p1', status: 'done'}]);
+    queue.push([{paneId: 'p1', status: 'blocked', machine: {id: 'box', label: 'Box'}}]);
+    assert.equal(queue.current(0, false)?.status, 'done');
+    assert.equal(queue.current(SHOW_MS, false)?.status, 'blocked');
+});
 
-    assert.deepEqual(ringArcs({kind: 'fill', status: 'done', since: 100}, 100), []);
-    const [full] = ringArcs({kind: 'fill', status: 'done', since: 0}, 5000);
-    assert.ok(full && Math.abs(full.end - full.start - 2 * Math.PI) < 1e-9);
+test('ringSegment spins for working, fills for done and pulses for blocked', () => {
+    const s0 = ringSegment({status: 'working', since: 0}, 0);
+    const s1 = ringSegment({status: 'working', since: 0}, 300);
+    assert.ok(s0 && s1 && s1.offset > s0.offset && s1.length === s0.length);
 
-    const [p0] = ringArcs({kind: 'pulse', status: 'blocked', since: 0}, 0);
-    const [p1] = ringArcs({kind: 'pulse', status: 'blocked', since: 0}, 500);
+    assert.equal(ringSegment({status: 'done', since: 100}, 100), null);
+    const full = ringSegment({status: 'done', since: 0}, 5000);
+    assert.deepEqual(full, {offset: 0, length: 1, alpha: 1});
+
+    const p0 = ringSegment({status: 'blocked', since: 0}, 0);
+    const p1 = ringSegment({status: 'blocked', since: 0}, 500);
     assert.ok(p0 && p1 && p0.alpha === 1 && p1.alpha < 0.3);
 });
 
