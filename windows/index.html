@@ -22,6 +22,13 @@
                     <legend>連線</legend>
                     <label>WSL 發行版<input name="distro" placeholder="預設發行版" maxlength="128" /></label>
                     <label>Linux 使用者<input name="user" placeholder="預設使用者" maxlength="64" /></label>
+                    <label
+                        >Herdr 執行檔<input
+                            name="herdrPath"
+                            placeholder="自動尋找"
+                            pattern="/.+"
+                            title="請填入 WSL 內 command -v herdr 顯示的完整路徑，或留白自動尋找。"
+                    /></label>
                     <label>Herdr 工作階段<input name="session" placeholder="default" maxlength="128" /></label>
                     <label>更新間隔（秒）<input name="interval" type="number" min="1" max="300" required /></label>
                     <label>包含已儲存的遠端機器<input name="includeMachines" type="checkbox" /></label>

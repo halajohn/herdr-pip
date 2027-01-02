@@ -288,14 +288,14 @@ function disconnected(message: string) {
 }
 
 function connect() {
-    const {distro, user, session, includeMachines, interval} = settings;
+    const {distro, user, herdrPath, session, includeMachines, interval} = settings;
     clearTimeout(reconnectTimer);
     generation++;
     focusing = false;
     live = false;
     notices.length = 0;
     refresh(WAITING);
-    void invoke('connect', {generation, distro, user, options: {session, includeMachines, interval}}).catch(
+    void invoke('connect', {generation, distro, user, options: {session, herdrPath, includeMachines, interval}}).catch(
         (error: unknown) => {
             disconnected(String(error));
         },

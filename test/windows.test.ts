@@ -59,22 +59,60 @@ async function until(condition: () => boolean) {
     assert.ok(condition(), 'expected the bridge to publish a new agent status');
 }
 
-function monitor(t: TestContext, home: string, includeMachines: boolean) {
+function monitor(t: TestContext, home: string, includeMachines: boolean, herdrPath = '') {
     const bin = join(home, '.local/bin');
     mkdirSync(bin, {recursive: true});
     symlinkSync(new URL('fake-herdr.sh', import.meta.url), join(bin, 'herdr'));
     const updates: Update[] = [];
-    const bridge = new Monitor({session: '', includeMachines, interval: 60}, update => updates.push(update), {
-        HOME: home,
-        PATH: '/usr/bin:/bin',
-        XDG_RUNTIME_DIR: home,
-    });
+    const bridge = new Monitor(
+        {session: '', includeMachines, interval: 60, herdrPath},
+        update => updates.push(update),
+        {
+            HOME: home,
+            PATH: '/usr/bin:/bin',
+            WSL_DISTRO_NAME: 'Ubuntu-26.04',
+            XDG_RUNTIME_DIR: home,
+        },
+    );
     t.after(() => {
         bridge.stop();
     });
     bridge.start();
     return {bridge, updates};
 }
+
+test('an explicit WSL executable wins over ~/.local/bin for both list and focus', async t => {
+    const home = directory(t);
+    const custom = join(home, 'custom bin', 'herdr');
+    mkdirSync(join(home, 'custom bin'));
+    writeFileSync(
+        custom,
+        `#!/bin/sh
+case "$*" in
+    'agent list') echo '{"result":{"agents":[{"pane_id":"work:p3","agent_status":"idle"}]}}' ;;
+    'agent focus work:p3') echo focused > "$HOME/result" ;;
+    *) exit 1 ;;
+esac
+`,
+        {mode: 0o755},
+    );
+    const {bridge, updates} = monitor(t, home, false, custom);
+    await until(() => updates.length > 0);
+    assert.equal(updates[0]?.summary.agents[0]?.paneId, 'work:p3');
+    await bridge.focus('work:p3', '');
+    assert.equal(readFileSync(join(home, 'result'), 'utf8'), 'focused\n');
+});
+
+test('a missing explicit executable reports the WSL environment without silently using another Herdr', async t => {
+    const home = directory(t);
+    const custom = join(home, 'absent', 'herdr');
+    const {updates} = monitor(t, home, false, custom);
+    await until(() => updates.length > 0);
+    const summary = updates[0]?.summary;
+    assert.equal(summary?.kind, 'missing');
+    assert.ok(summary.message.includes('Ubuntu-26.04'));
+    assert.ok(summary.message.includes(custom));
+});
 
 test('WSL isolates matching local and remote pane IDs and only focuses a listed agent', async t => {
     const home = directory(t);

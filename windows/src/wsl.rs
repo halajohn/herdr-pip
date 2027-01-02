@@ -18,6 +18,8 @@ pub struct Bridge(Mutex<Option<(u32, mpsc::Sender<String>)>>);
 #[serde(rename_all = "camelCase")]
 pub struct Options {
     session: String,
+    #[serde(default)]
+    herdr_path: String,
     include_machines: bool,
     interval: u16,
 }
@@ -36,6 +38,9 @@ pub fn connect(
     slot.take();
     if !(1..=300).contains(&options.interval) {
         return Err("Invalid polling interval.".into());
+    }
+    if !options.herdr_path.is_empty() && !options.herdr_path.starts_with('/') {
+        return Err("請輸入 WSL 內的 Herdr 絕對路徑，或留白自動尋找。".into());
     }
     let args = selectors(&distro, &user)?;
     let system = std::env::var_os("SystemRoot").ok_or("Windows directory not found")?;

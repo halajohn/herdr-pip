@@ -20,14 +20,20 @@
 
 ## 連線與疑難排解
 
-Windows 程式透過 `wsl.exe` 啟動內嵌的橋接程式，以標準輸入和輸出傳遞訊息，無須開放網路連接埠、另外設定 SSH 或在 Windows 安裝 Herdr。橋接程式優先使用 code-server 隨附的 Node.js，再嘗試 WSL 的 `node`，需要 20 以上版本。Herdr 須在該帳號的 `~/.local/bin` 或非互動式 WSL 的 `PATH`。本機事件串流中斷時會改用輪詢，預設每 5 秒一次。
+Windows 程式透過 `wsl.exe` 啟動內嵌的橋接程式，以標準輸入和輸出傳遞訊息，無須開放網路連接埠、另外設定 SSH 或在 Windows 安裝 Herdr。橋接程式優先使用 code-server 隨附的 Node.js，再嘗試 WSL 的 `node`，需要 20 以上版本。本機事件串流中斷時會改用輪詢，預設每 5 秒一次。
 
-在 Windows PowerShell 確認發行版與帳號。下列範例的 `Ubuntu` 和 `wei` 請換成實際名稱。
+### 終端機能用 Herdr，徽章卻顯示找不到
+
+PiP 從 Windows 啟動的 WSL 程序沒有載入 code-server 互動式終端機的啟動設定。從 0.1.1 起，「Herdr 執行檔」留白時會依序搜尋 `~/.local/bin`、WSL 直接啟動時的 `PATH` 及 `~/.cargo/bin`。用 Cargo 安裝的 Herdr 通常不需另外設定。
+
+若仍找不到，請在 code-server 新開終端機執行 `id -un` 和 `command -v herdr`。在 Windows 右鍵點徽章，確認「WSL 發行版」和「Linux 使用者」正確，並將完整 Linux 路徑（例如 `/home/wei/.cargo/bin/herdr`）貼到「Herdr 執行檔」後儲存。請勿使用 `~`、Windows 路徑或附加參數。指定後只會使用該執行檔，清空即可恢復自動搜尋。
+
+在 Windows PowerShell 確認發行版與帳號。下列範例的 `Ubuntu-26.04` 和 `wei` 請換成實際名稱。
 
 ```powershell
 wsl.exe --list --verbose
-wsl.exe --distribution Ubuntu --user wei --exec whoami
-wsl.exe --distribution Ubuntu --user wei --exec /bin/sh -c 'PATH=$HOME/.local/bin:$PATH herdr agent list'
+wsl.exe --distribution Ubuntu-26.04 --user wei --exec whoami
+wsl.exe --distribution Ubuntu-26.04 --user wei --exec /bin/sh -c 'PATH=$HOME/.local/bin:$PATH:$HOME/.cargo/bin herdr agent list'
 ```
 
 - **徽章呈灰色**。點選徽章查看錯誤。請先確認上述指令能取得 agent，再檢查工作階段名稱。若找不到 Node.js，請在 WSL 內確認 `/usr/lib/code-server/lib/node`、`~/.local/lib/code-server-*/lib/node` 或系統的 `node`。

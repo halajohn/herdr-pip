@@ -127,6 +127,7 @@ small {
 }
 .details {
   margin: 0 10px 7px;
+  overflow-wrap: anywhere;
 }
 .agent {
   width: 100%;

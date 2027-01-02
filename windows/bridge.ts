@@ -1,6 +1,8 @@
 import {execFile} from 'node:child_process';
 import {createConnection} from 'node:net';
 import type {Socket} from 'node:net';
+import {homedir, userInfo} from 'node:os';
+import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {
     WAITING,
@@ -31,6 +33,7 @@ export class Monitor {
     private readonly options: Options;
     private readonly publish: (update: Update) => void;
     private readonly env: NodeJS.ProcessEnv;
+    private readonly executable: string;
     private readonly abort = new AbortController();
     private timer?: NodeJS.Timeout;
     private socket: Socket | null = null;
@@ -43,7 +46,12 @@ export class Monitor {
     constructor(options: Options, publish: (update: Update) => void, env = process.env) {
         this.options = options;
         this.publish = publish;
-        this.env = {...env, PATH: (env['HOME'] ?? '') + '/.local/bin:' + (env['PATH'] ?? '/usr/bin:/bin')};
+        // wsl.exe --exec does not load the interactive shell's Cargo environment.
+        const home = env['HOME'] ?? homedir();
+        const path = [join(home, '.local/bin'), env['PATH'] ?? '/usr/bin:/bin', join(home, '.cargo/bin')];
+        this.env = {...env, HOME: home, PATH: path.join(':')};
+        const configured = options.herdrPath?.trim() ?? '';
+        this.executable = configured || 'herdr';
     }
 
     start(): void {
@@ -68,7 +76,7 @@ export class Monitor {
     private run(args: string[]): Promise<PollResult> {
         return new Promise(resolve => {
             execFile(
-                'herdr',
+                this.executable,
                 args,
                 {env: this.env, timeout: 10_000, signal: this.abort.signal},
                 (error, stdout, stderr) => {
@@ -128,6 +136,11 @@ export class Monitor {
                 return;
             }
             const summary = summarize(result, source.machine);
+            if (summary.kind === 'missing') {
+                const distro = this.env['WSL_DISTRO_NAME'] ?? 'WSL';
+                const target = this.executable === 'herdr' ? this.env['HOME'] : this.executable;
+                summary.message = [distro, userInfo().username, target].join(' · ');
+            }
             const previous = source.summary.kind === 'agents' ? source.summary.agents : null;
             const {agents, changed} = trackAgents(previous, summary.agents, Date.now());
             source.summary = {...summary, agents};

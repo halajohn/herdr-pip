@@ -6,6 +6,7 @@ import {RingQueue, ringSegment} from '../src/ring.ts';
 const defaults = {
     distro: '',
     user: '',
+    herdrPath: '',
     session: '',
     interval: 5,
     includeMachines: false,
@@ -133,6 +134,12 @@ export function menu(summary: Summary, live: boolean, key: string, focus: (a: Ag
     const header = element('header', 'Herdr');
     header.append(element('small', live ? 'WSL2 · 即時' : 'WSL2'));
     popup.replaceChildren(header, element('div', summaryText(summary, translate), 'details'));
+    if (summary.kind === 'missing') {
+        popup.append(
+            element('div', summary.message, 'details'),
+            element('div', '請確認發行版與帳號，或在設定填入 command -v herdr 顯示的完整路徑。', 'details'),
+        );
+    }
     const projects = showProjects(summary.agents);
     for (const agent of menuOrder(summary.agents)) {
         const row = element('button', '', 'agent');

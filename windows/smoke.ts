@@ -27,6 +27,7 @@ try {
                     return 'Win+Shift+H';
                 case 'connect':
                     document.body.dataset['gen'] = String(args['generation']);
+                    document.body.dataset['executable'] = (args['options'] as {herdrPath: string}).herdrPath;
                     break;
                 case 'focus_agent':
                     browserWindow.dispatchEvent(
@@ -107,9 +108,11 @@ try {
     await page.locator('.toast').click();
     await badge.click({button: 'right'});
     await page.locator('[name=distro]').fill('Ubuntu Work');
+    await page.locator('[name=herdrPath]').fill('/home/wei/.cargo/bin/herdr');
     await page.locator('button[type=submit]').click();
     await page.reload();
     await page.waitForSelector('body[data-gen]', {state: 'attached'});
+    assert.equal(await page.getAttribute('body', 'data-executable'), '/home/wei/.cargo/bin/herdr');
     await badge.click({button: 'right'});
     assert.equal(await page.locator('[name=distro]').inputValue(), 'Ubuntu Work');
     assert.deepEqual(errors, []);
