@@ -1,9 +1,9 @@
-import {WAITING, alertSound, attentionText, badgeWanted, toastAgents} from '../src/herdr.ts';
+import {WAITING, agentToast, alertSound, badgeWanted, pickCodeServerWindow} from '../src/herdr.ts';
 import type {Agent, Summary} from '../src/herdr.ts';
 import {positionToXY, xyToPosition} from '../src/placement.ts';
 import type {Position, Rect} from '../src/placement.ts';
-import {chromeTitle, panelPosition} from './layout.ts';
-import type {Reply} from './protocol.ts';
+import {panelPosition} from './layout.ts';
+import type {Options, Reply} from './protocol.ts';
 import {badge, menu, paint, popup, preferences, read, settings, translate} from './view.ts';
 
 interface Responses {
@@ -68,14 +68,14 @@ const placement = read<Placement>('placement', {name: '', position: [-1, -1]});
 let display: Display;
 let generation = 0;
 let summary = WAITING;
-let live = false;
 let shortcut = '';
 let mode: 'closed' | 'menu' | 'settings' | 'notice' = 'closed';
 let hideTimer = 0;
 let reconnectTimer = 0;
 let dragging = false;
 let focusing = false;
-const notices: Agent[] = [];
+let noticeAgent: Agent | undefined;
+let noticeId = 0;
 
 function showBadge() {
     return mode === 'menu' || mode === 'settings' || badgeWanted(settings.mode, summary);
@@ -125,11 +125,17 @@ function place(activate = false) {
     void invoke('present', {boxes, activate});
 }
 
-function close() {
+function setMode(next: typeof mode, agent?: Agent) {
     clearTimeout(hideTimer);
-    mode = 'closed';
+    noticeId++;
+    noticeAgent = agent;
+    mode = next;
+    popup.className = next === 'notice' ? 'notice' : '';
+}
+
+function close() {
+    setMode('closed');
     popup.replaceChildren();
-    popup.className = '';
     place();
 }
 
@@ -144,9 +150,7 @@ function reset() {
 }
 
 function openSettings() {
-    clearTimeout(hideTimer);
-    mode = 'settings';
-    popup.className = '';
+    setMode('settings');
     preferences(
         () => {
             close();
@@ -160,10 +164,8 @@ function openSettings() {
 }
 
 function openMenu() {
-    clearTimeout(hideTimer);
-    mode = 'menu';
-    popup.className = '';
-    menu(summary, live, shortcut, focus, openSettings);
+    setMode('menu');
+    menu(summary, shortcut, focus, openSettings);
     popup.scrollTop = 0;
     place(true);
 }
@@ -172,9 +174,7 @@ function notice(text: string, agent?: Agent) {
     if (mode === 'settings' || mode === 'menu') {
         return;
     }
-    clearTimeout(hideTimer);
-    mode = 'notice';
-    popup.className = 'notice';
+    setMode('notice', agent);
     const button = document.createElement('button');
     button.className = 'toast herdr-pip-toast' + (agent ? ' herdr-pip-toast-' + agent.status : '');
     button.textContent = text;
@@ -187,35 +187,29 @@ function notice(text: string, agent?: Agent) {
     });
     popup.replaceChildren(button);
     place();
-    hideTimer = window.setTimeout(() => {
-        close();
-        nextNotice();
-    }, settings.seconds * 1000);
+    hideTimer = window.setTimeout(close, settings.seconds * 1000);
 }
 
-function nextNotice() {
-    if (mode !== 'closed') {
-        return;
-    }
-    const next = notices.shift();
-    if (next) {
-        notice(attentionText(next, translate), next);
-    }
+function currentAgent(agent: Agent) {
+    return summary.agents.some(
+        a =>
+            a.machine?.id === agent.machine?.id &&
+            a.paneId === agent.paneId &&
+            a.status === agent.status &&
+            a.since === agent.since,
+    );
 }
 
 async function alertChanges(changed: Agent[]) {
     const sound = alertSound(changed, settings.sound);
-    const alerts = toastAgents(changed, settings);
-    const current = generation;
-    if (
-        (sound || alerts.length) &&
-        (await invoke('notify', {quiet: settings.quiet, sound})) &&
-        generation === current &&
-        mode !== 'settings' &&
-        mode !== 'menu'
-    ) {
-        notices.push(...alerts);
-        nextNotice();
+    const toast = agentToast(changed, settings, translate);
+    if (!sound && !toast) {
+        return;
+    }
+    const id = ++noticeId;
+    const allowed = await invoke('notify', {quiet: settings.quiet, sound});
+    if (allowed && toast && id === noticeId && currentAgent(toast.agent)) {
+        notice(toast.text, toast.agent);
     }
 }
 
@@ -224,32 +218,47 @@ function focus(agent: Agent) {
         return;
     }
     focusing = true;
-    notices.length = 0;
     close();
+    const current = generation;
     void invoke('focus_agent', {generation, pane: agent.paneId, machine: agent.machine?.id ?? ''}).catch(() => {
-        focusing = false;
-        notice('WSL 連線已中斷，請稍後再試。');
+        if (current === generation) {
+            focusing = false;
+            notice('WSL 連線已中斷，請稍後再試。');
+        }
     });
 }
 
 async function reveal(workspace: string | null) {
-    const title = chromeTitle(await invoke('chrome_titles'), workspace ?? '');
+    const current = generation;
+    const titles = await invoke('chrome_titles').catch(() => []);
+    if (current !== generation) {
+        return;
+    }
+    const title = pickCodeServerWindow(titles, t => t, workspace ?? '');
+    const raised = title !== null && (await invoke('raise_chrome', {title}).catch(() => false));
+    if (current !== generation) {
+        return;
+    }
+    focusing = false;
     if (title === null) {
-        notice('請將 code-server 放在獨立的 Chrome 視窗，並保持該分頁開啟。');
-    } else if (!(await invoke('raise_chrome', {title}))) {
+        notice('無法辨識唯一的 code-server 視窗，請手動切換到正確的工作區。');
+    } else if (!raised) {
         notice('Windows 未切換視窗，請手動切回 Chrome。');
     } else if (workspace === null) {
         notice('已切換 Herdr pane。請確認 Herdr PiP Terminal 已啟用，並手動檢查終端機與機器。');
     }
 }
 
-function refresh(next: Summary, changed: Agent[] = []) {
+function refresh(next: Summary, changed: Agent[] = [], live = false) {
     const empty = !summary.agents.length;
     summary = next;
-    paint(next, changed, showBadge());
+    paint(next, changed, showBadge(), live);
     // Keep rows stable under the pointer until the menu is reopened.
     if (mode === 'menu' && (empty || !next.agents.length)) {
-        openMenu();
+        menu(summary, shortcut, focus, openSettings);
+    }
+    if (noticeAgent && !currentAgent(noticeAgent)) {
+        close();
     } else {
         place();
     }
@@ -261,11 +270,9 @@ function refresh(next: Summary, changed: Agent[] = []) {
 function receive(data: Reply) {
     switch (data.type) {
         case 'update':
-            live = data.live;
-            refresh(data.summary, data.changed);
+            refresh(data.summary, data.changed, data.live);
             break;
         case 'focused':
-            focusing = false;
             void reveal(data.workspace);
             break;
         case 'error':
@@ -280,7 +287,7 @@ function receive(data: Reply) {
 }
 
 function disconnected(message: string) {
-    live = false;
+    generation++;
     focusing = false;
     refresh({...WAITING, kind: 'error', message});
     clearTimeout(reconnectTimer);
@@ -289,17 +296,16 @@ function disconnected(message: string) {
 
 function connect() {
     const {distro, user, herdrPath, session, includeMachines, interval} = settings;
+    const options: Options = {session, herdrPath, includeMachines, interval};
     clearTimeout(reconnectTimer);
-    generation++;
+    const current = ++generation;
     focusing = false;
-    live = false;
-    notices.length = 0;
     refresh(WAITING);
-    void invoke('connect', {generation, distro, user, options: {session, herdrPath, includeMachines, interval}}).catch(
-        (error: unknown) => {
+    void invoke('connect', {generation, distro, user, options}).catch((error: unknown) => {
+        if (current === generation) {
             disconnected(String(error));
-        },
-    );
+        }
+    });
 }
 
 let origin: Point | undefined;

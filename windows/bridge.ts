@@ -14,9 +14,9 @@ import {
     parseStreamLine,
     subscribeRequest,
     summarize,
-    trackAgents,
+    trackSummary,
 } from '../src/herdr.ts';
-import type {Agent, Machine, PollResult, Summary} from '../src/herdr.ts';
+import type {Agent, Machine, PollResult, Remote, Summary} from '../src/herdr.ts';
 import type {Options, Update} from './protocol.ts';
 import {findTerminal, reveal} from './terminal.ts';
 
@@ -29,7 +29,7 @@ interface Source {
 
 export class Monitor {
     private readonly local: Source = {summary: WAITING};
-    private readonly remotes = new Map<string, Source & {machine: Machine}>();
+    private remotes: Map<string, Source & Remote> | null = new Map();
     private readonly options: Options;
     private readonly publish: (update: Update) => void;
     private readonly env: NodeJS.ProcessEnv;
@@ -41,7 +41,6 @@ export class Monitor {
     private live = false;
     private lastPoll = 0;
     private discovering = false;
-    private discoveryFailed = false;
 
     constructor(options: Options, publish: (update: Update) => void, env = process.env) {
         this.options = options;
@@ -50,8 +49,7 @@ export class Monitor {
         const home = env['HOME'] ?? homedir();
         const path = [join(home, '.local/bin'), env['PATH'] ?? '/usr/bin:/bin', join(home, '.cargo/bin')];
         this.env = {...env, HOME: home, PATH: path.join(':')};
-        const configured = options.herdrPath?.trim() ?? '';
-        this.executable = configured || 'herdr';
+        this.executable = options.herdrPath || 'herdr';
     }
 
     start(): void {
@@ -90,8 +88,7 @@ export class Monitor {
         if (this.abort.signal.aborted) {
             return;
         }
-        const remotes = Array.from(this.remotes.values(), ({machine, summary}) => ({machine, summary}));
-        const summary = combineSummaries(this.local.summary, this.discoveryFailed ? null : remotes);
+        const summary = combineSummaries(this.local.summary, this.remotes && [...this.remotes.values()]);
         this.publish({summary, changed, live: this.live});
     }
 
@@ -106,69 +103,68 @@ export class Monitor {
             return;
         }
         const machines = result.exitOk === true ? parseMachines(result.stdout ?? '') : null;
-        this.discoveryFailed = machines === null;
-        const keep = new Set(machines?.map(m => m.id));
-        for (const id of this.remotes.keys()) {
-            if (!keep.has(id)) {
-                this.remotes.delete(id);
-            }
-        }
-        for (const machine of machines ?? []) {
-            const source = this.remotes.get(machine.id) ?? {machine, summary: WAITING};
-            source.machine = machine;
-            this.remotes.set(machine.id, source);
+        const previous = this.remotes;
+        this.remotes =
+            machines &&
+            new Map(
+                machines.map(machine => {
+                    const old = previous?.get(machine.id);
+                    return [machine.id, old?.machine.label === machine.label ? old : {machine, summary: WAITING}];
+                }),
+            );
+        for (const source of this.remotes?.values() ?? []) {
             void this.poll(source);
         }
         this.send();
     }
 
-    // A slow saved machine must not hold up local events. Coalesce bursts per source.
-    private async poll(source: Source): Promise<void> {
+    // Skip overlapping timer ticks. Events and focus requests need one catch-up read.
+    private async poll(source: Source, reason: 'timer' | 'refresh' = 'timer'): Promise<void> {
         if (source.busy === true) {
-            source.pending = true;
+            if (reason === 'refresh') {
+                source.pending = true;
+            }
             return;
         }
         source.busy = true;
-        do {
-            source.pending = false;
-            const result = await this.run([...agentArgs(this.options.session, source.machine), 'list']);
-            if (this.abort.signal.aborted || (source.machine && this.remotes.get(source.machine.id) !== source)) {
-                return;
-            }
-            const summary = summarize(result, source.machine);
-            if (summary.kind === 'missing') {
-                const distro = this.env['WSL_DISTRO_NAME'] ?? 'WSL';
-                const target = this.executable === 'herdr' ? this.env['HOME'] : this.executable;
-                summary.message = [distro, userInfo().username, target].join(' · ');
-            }
-            const previous = source.summary.kind === 'agents' ? source.summary.agents : null;
-            const {agents, changed} = trackAgents(previous, summary.agents, Date.now());
-            source.summary = {...summary, agents};
-            this.send(changed);
-            if (source === this.local) {
-                this.lastPoll = Date.now();
-                await this.subscribe(summary);
-            }
-        } while (this.queued(source));
-        source.busy = false;
-    }
-
-    private queued(source: Source): boolean {
-        // A socket callback may have queued another read while the subprocess was running.
-        return source.pending === true;
-    }
-
-    private async subscribe(summary: Summary): Promise<void> {
-        const request = subscribeRequest(summary.agents.map(a => a.paneId).filter(isPaneId));
-        if (summary.kind === 'agents' && this.socket && this.subscription === request) {
+        const result = await this.run([...agentArgs(this.options.session, source.machine), 'list']);
+        if (this.abort.signal.aborted || (source.machine && this.remotes?.get(source.machine.id) !== source)) {
             return;
+        }
+        const {summary, changed} = trackSummary(source.summary, summarize(result, source.machine), Date.now());
+        if (summary.kind === 'missing') {
+            const distro = this.env['WSL_DISTRO_NAME'] ?? 'WSL';
+            const target = this.executable === 'herdr' ? this.env['HOME'] : this.executable;
+            summary.message = [distro, userInfo().username, target].join(' · ');
+        }
+        source.summary = summary;
+        const request = source === this.local ? this.updateSubscription(summary) : null;
+        this.send(changed);
+        if (request !== null) {
+            await this.subscribe(request);
+        }
+        source.busy = false;
+        if (source.pending === true) {
+            source.pending = false;
+            void this.poll(source);
+        }
+    }
+
+    // Retire the old stream before publishing. A new connection can wait until after the update.
+    private updateSubscription(summary: Summary): string | null {
+        this.lastPoll = Date.now();
+        const request =
+            summary.kind === 'agents' ? subscribeRequest(summary.agents.map(a => a.paneId).filter(isPaneId)) : null;
+        if (this.socket && this.subscription === request) {
+            return null;
         }
         this.socket?.destroy();
         this.socket = null;
         this.live = false;
-        if (summary.kind !== 'agents') {
-            return;
-        }
+        return request;
+    }
+
+    private async subscribe(request: string): Promise<void> {
         const session = this.options.session;
         const status = await this.run([...(session ? ['--session=' + session] : []), 'status', 'server']);
         const path = parseSocketPath(status.stdout ?? '');
@@ -200,10 +196,10 @@ export class Monitor {
             if (event.kind === 'started') {
                 socket.setTimeout(0);
                 this.live = true;
+            }
+            if (event.kind === 'started' || event.kind === 'event') {
                 // Catch changes between the initial poll and subscription acknowledgement.
-                void this.poll(this.local);
-            } else if (event.kind === 'event') {
-                void this.poll(this.local);
+                void this.poll(this.local, 'refresh');
             } else if (event.kind === 'error') {
                 socket.destroy();
             }
@@ -212,7 +208,7 @@ export class Monitor {
     }
 
     async focus(pane: string, machine: string): Promise<string | null> {
-        const source = machine ? this.remotes.get(machine) : this.local;
+        const source = machine ? this.remotes?.get(machine) : this.local;
         if (!source || !isPaneId(pane) || !source.summary.agents.some(a => a.paneId === pane)) {
             throw new Error('Agent is no longer available.');
         }
@@ -221,7 +217,7 @@ export class Monitor {
         if (result.exitOk !== true) {
             throw new Error('Herdr could not focus the selected agent.');
         }
-        void this.poll(source);
+        void this.poll(source, 'refresh');
         const runtime = this.env['XDG_RUNTIME_DIR'] ?? '/run/user/' + String(process.getuid?.());
         const terminal = await findTerminal(session, runtime);
         return terminal ? reveal(terminal, machine, session) : null;

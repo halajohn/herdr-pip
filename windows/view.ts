@@ -45,6 +45,7 @@ export const popup = required(document.querySelector<HTMLElement>('#popup'));
 const grid = required(document.querySelector<HTMLElement>('#grid'));
 const ring = required(document.querySelector<SVGSVGElement>('#ring'));
 const progress = required(document.querySelector<SVGRectElement>('#progress'));
+const connection = document.createElement('small');
 const queue = new RingQueue();
 let frame = 0;
 let working = false;
@@ -61,6 +62,7 @@ const labels: Record<string, string> = {
     'Checking Herdr…': '正在連線到 Herdr…',
     '%s needs you': '%s 需要你處理',
     '%s is done': '%s 已完成',
+    '(+%d more)': '（另有 %d 項）',
 };
 export function translate(text: string): string {
     return labels[text] ?? text;
@@ -78,7 +80,8 @@ function animate(now: number) {
     frame = state ? requestAnimationFrame(animate) : 0;
 }
 
-export function paint(summary: Summary, changed: Agent[], visible: boolean): void {
+export function paint(summary: Summary, changed: Agent[], visible: boolean, live: boolean): void {
+    connection.textContent = live ? 'WSL2 · 即時' : 'WSL2';
     const inactive = summary.kind !== 'agents';
     const agents = menuOrder(summary.agents);
     const {cells, width, height, cellSize} = agentGrid(settings.size, settings.cells ? agents.map(a => a.status) : []);
@@ -130,9 +133,9 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, cl
     return node;
 }
 
-export function menu(summary: Summary, live: boolean, key: string, focus: (a: Agent) => void, prefs: () => void): void {
+export function menu(summary: Summary, key: string, focus: (a: Agent) => void, prefs: () => void): void {
     const header = element('header', 'Herdr');
-    header.append(element('small', live ? 'WSL2 · 即時' : 'WSL2'));
+    header.append(connection);
     popup.replaceChildren(header, element('div', summaryText(summary, translate), 'details'));
     if (summary.kind === 'missing') {
         popup.append(

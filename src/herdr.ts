@@ -185,19 +185,61 @@ export function parsePpid(stat: string): number {
     return Number.isInteger(ppid) && ppid > 0 ? ppid : 0;
 }
 
-export async function windowOwner(
-    pid: number,
-    hasWindow: (pid: number) => boolean,
-    parent: (pid: number) => Promise<number>,
-): Promise<number> {
-    const seen = new Set<number>();
-    for (let p = pid; p > 1 && !seen.has(p); p = await parent(p)) {
-        if (hasWindow(p)) {
-            return p;
-        }
-        seen.add(p);
-    }
-    return 0;
+export interface Terminal {
+    client: number;
+    shell: number;
+}
+
+// Only inspect processes owned by this user. Disappearing /proc entries read as empty strings.
+export async function findClientOwners(
+    pids: readonly number[],
+    session: string,
+    read: (pid: number, file: 'cmdline' | 'stat') => Promise<string>,
+    windowPids?: ReadonlySet<number>,
+): Promise<{windows: Set<number>; terminals: Terminal[]}> {
+    const clients: number[] = [];
+    const hosts = new Set<number>();
+    await Promise.all(
+        pids.map(async pid => {
+            const argv = (await read(pid, 'cmdline')).split('\0').filter(Boolean);
+            if (isHerdrClient(argv, session)) {
+                clients.push(pid);
+            } else if (isCodeServerPtyHost(argv)) {
+                hosts.add(pid);
+            }
+        }),
+    );
+
+    const windows = new Set<number>();
+    const terminals: Terminal[] = [];
+    await Promise.all(
+        clients.map(async client => {
+            const seen = new Set<number>();
+            let pid = client;
+            while (pid > 1 && !seen.has(pid)) {
+                if (windowPids?.has(pid) === true) {
+                    windows.add(pid);
+                    return;
+                }
+                seen.add(pid);
+                const parent = parsePpid(await read(pid, 'stat'));
+                if (hosts.has(parent)) {
+                    terminals.push({client, shell: pid});
+                    return;
+                }
+                pid = parent;
+            }
+        }),
+    );
+    return {windows, terminals};
+}
+
+export function terminalSocket(shell: number): string {
+    return `herdr-pip-${shell}.sock`;
+}
+
+export function terminalRequest(client: number, machine: string, session: string): string {
+    return JSON.stringify({client, machine, session}) + '\n';
 }
 
 export function parseError(text: string): HerdrError | null {
@@ -347,20 +389,27 @@ export function agentText(agent: Pick<Agent, 'agent' | 'title' | 'machine'>, loc
     return label ? `[${label}] ${name}` : name;
 }
 
-export function attentionText(
-    agent: Pick<Agent, 'agent' | 'title' | 'status' | 'machine'>,
+export interface AgentToast {
+    agent: Agent;
+    text: string;
+}
+
+export function agentToast(
+    changed: readonly Agent[],
+    enabled: {done: boolean; blocked: boolean},
     _: Gettext = untranslated,
-): string {
-    const who = agentText(agent);
-    return (agent.status === 'blocked' ? _('%s needs you') : _('%s is done')).replace('%s', who);
+): AgentToast | null {
+    const [agent, ...others] = changed.filter(({status}) => needsAttention(status) && enabled[status]);
+    if (!agent) {
+        return null;
+    }
+    const message = agent.status === 'blocked' ? _('%s needs you') : _('%s is done');
+    const more = others.length ? ' ' + _('(+%d more)').replace('%d', String(others.length)) : '';
+    return {agent, text: message.replace('%s', agentText(agent)) + more};
 }
 
 export function badgeWanted(mode: string, summary: Summary): boolean {
     return mode === 'always' || (mode === 'attention' && summary.attention);
-}
-
-export function toastAgents(changed: readonly Agent[], enabled: {done: boolean; blocked: boolean}): Agent[] {
-    return changed.filter(({status}) => needsAttention(status) && enabled[status]);
 }
 
 export function pickHerdrWindow<T>(windows: readonly T[], title: (window: T) => string | null): T | null {
@@ -376,13 +425,14 @@ export function pickCodeServerWindow<T>(
     title: (window: T) => string | null,
     workspace: string,
 ): T | null {
-    const candidates = windows.filter(w => /(?:^|\s[-–—·]\s)code-server(?:$|\s[-–—·]\s)/i.test(title(w) ?? ''));
-    if (candidates.length === 1) {
-        return candidates[0] ?? null;
-    }
-    const matches = candidates.filter(
-        w => workspace !== '' && (title(w) ?? '').split(/\s[-–—·]\s/).includes(workspace),
-    );
+    const separator = /\s[-–—·]\s/;
+    const name = workspace ? workspace.split(separator) : [];
+    const matches = windows.filter(w => {
+        const parts = (title(w) ?? '').split(separator);
+        const marker = parts.findLastIndex(part => part.toLowerCase() === 'code-server');
+        // The workspace precedes code-server. A filename alone can match another workspace.
+        return marker >= 0 && name.every((part, i) => parts[marker - name.length + i] === part);
+    });
     return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
@@ -397,24 +447,23 @@ export function alertSound(changed: readonly Agent[], mode: string): 'blocked' |
 }
 
 // Compare snapshots from one server. The first snapshot establishes a silent baseline.
-export function trackAgents(
-    prev: readonly Agent[] | null,
-    current: readonly Agent[],
-    now: number,
-): {agents: Agent[]; changed: Agent[]} {
-    const before = new Map(prev?.map(a => [a.paneId, a]));
+export function trackSummary(previous: Summary, current: Summary, now: number): {summary: Summary; changed: Agent[]} {
+    if (previous.kind !== 'agents' || current.kind !== 'agents') {
+        return {summary: current, changed: []};
+    }
+    const before = new Map(previous.agents.map(a => [a.paneId, a]));
     const agents: Agent[] = [];
     const changed: Agent[] = [];
-    for (const a of current) {
+    for (const a of current.agents) {
         const old = before.get(a.paneId);
-        const isChange = prev !== null && old?.status !== a.status;
-        const agent = {...a, since: isChange ? now : (old?.since ?? null)};
+        const isChange = old?.status !== a.status;
+        const agent = {...a, since: isChange ? now : old.since};
         agents.push(agent);
         if (isChange) {
             changed.push(agent);
         }
     }
-    return {agents, changed};
+    return {summary: {...current, agents}, changed};
 }
 
 export function menuOrder(agents: readonly Agent[]): Agent[] {

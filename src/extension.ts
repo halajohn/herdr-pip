@@ -7,7 +7,7 @@ import Shell from 'gi://Shell';
 import {Extension, gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {WAITING, alertSound, badgeWanted, combineSummaries, isPaneId, toastAgents, trackAgents} from './herdr.ts';
+import {WAITING, agentToast, alertSound, badgeWanted, combineSummaries, isPaneId, trackSummary} from './herdr.ts';
 import type {Agent, Machine, Remote, Summary} from './herdr.ts';
 import {APPEARANCE_KEYS} from './appearance.ts';
 import type {Appearance} from './appearance.ts';
@@ -179,11 +179,7 @@ class HerdrPip {
     }
 
     private _onSummary(polled: Summary, remote?: Remote): void {
-        // Pane IDs and the first (silent) snapshot are scoped to a single server.
-        const last = remote?.summary ?? this._local;
-        const prev = last.kind === 'agents' ? last.agents : null;
-        const {agents, changed} = trackAgents(prev, polled.agents, Date.now());
-        const summary = {...polled, agents};
+        const {summary, changed} = trackSummary(remote?.summary ?? this._local, polled, Date.now());
         if (remote) {
             remote.summary = summary;
         } else {
@@ -209,7 +205,10 @@ class HerdrPip {
                 done: this._settings.get_boolean('toast-done'),
                 blocked: this._settings.get_boolean('toast-blocked'),
             };
-            this._badge.toast(toastAgents(changed, enabled), this._settings.get_uint('toast-seconds'));
+            const toast = agentToast(changed, enabled, _);
+            if (toast) {
+                this._badge.toast(toast, this._settings.get_uint('toast-seconds'));
+            }
         }
         const sound = alertSound(changed, this._settings.get_string('sound'));
         if (sound) {
@@ -263,11 +262,10 @@ class HerdrPip {
         if (!current()) {
             return;
         }
-        if (target.window) {
-            Main.activateWindow(target.window, global.display.get_current_time_roundtrip());
-        }
         if (!target.terminal) {
-            if (!target.window) {
+            if (target.window) {
+                Main.activateWindow(target.window, global.display.get_current_time_roundtrip());
+            } else {
                 Main.notify('Herdr PiP', _('Could not identify a unique window for the Herdr client.'));
             }
             return;
@@ -278,15 +276,14 @@ class HerdrPip {
         if (!current()) {
             return;
         }
+        const browser = codeServerWindow(workspace ?? '');
+        if (browser) {
+            Main.activateWindow(browser, global.display.get_current_time_roundtrip());
+        }
         if (workspace === null) {
             Main.notify('Herdr PiP', _('Check Herdr PiP Terminal in code-server and select the machine manually.'));
-        } else if (!target.window) {
-            const browser = codeServerWindow(workspace);
-            if (browser) {
-                Main.activateWindow(browser, global.display.get_current_time_roundtrip());
-            } else {
-                Main.notify('Herdr PiP', _('Keep code-server in the active tab of a separate browser window.'));
-            }
+        } else if (!browser) {
+            Main.notify('Herdr PiP', _('Keep code-server in the active tab of a separate browser window.'));
         }
     }
 

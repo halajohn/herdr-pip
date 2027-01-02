@@ -6,7 +6,7 @@ import {dirname, join} from 'node:path';
 import {createInterface} from 'node:readline';
 import test from 'node:test';
 import {bundleBridge} from '../windows/bundle.ts';
-import type {Reply} from '../windows/protocol.ts';
+import type {Options, Reply} from '../windows/protocol.ts';
 
 test(
     'the bundled WSL launcher finds Cargo Herdr without a shell profile and reports lost agents',
@@ -32,7 +32,8 @@ test(
             assert.ok(line.done !== true, 'bridge disconnected');
             return JSON.parse(line.value) as Reply;
         };
-        child.stdin.write(script + '\n{"session":"","includeMachines":false,"interval":60}\n');
+        const options: Options = {session: '', herdrPath: '', includeMachines: false, interval: 60};
+        child.stdin.write(script + '\n' + JSON.stringify(options) + '\n');
         const state = await next();
         assert.equal(state.type, 'update');
         assert.equal(state.summary.kind, 'agents');

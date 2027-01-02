@@ -8,8 +8,8 @@ import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js'
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {WAITING, attentionText, menuOrder} from './herdr.ts';
-import type {Agent, Status, Summary} from './herdr.ts';
+import {WAITING, menuOrder} from './herdr.ts';
+import type {Agent, AgentToast, Status, Summary} from './herdr.ts';
 import {RING_GAP, RING_RGB, RING_WIDTH, agentGrid, badgeStyle} from './appearance.ts';
 import type {Appearance} from './appearance.ts';
 import {AgentSection} from './menu.ts';
@@ -294,15 +294,10 @@ export class OverlayBadge {
         }
     }
 
-    toast(agents: readonly Agent[], seconds: number): void {
-        const [first] = agents;
-        if (!first) {
-            return;
-        }
-        this._toastAgent = first;
-        const more = agents.length > 1 ? ` ${_('(+%d more)').replace('%d', String(agents.length - 1))}` : '';
-        this._toastLabel.text = attentionText(first, _) + more;
-        this._toast.style_class = `herdr-pip-toast herdr-pip-toast-${first.status}`;
+    toast({agent, text}: AgentToast, seconds: number): void {
+        this._toastAgent = agent;
+        this._toastLabel.text = text;
+        this._toast.style_class = `herdr-pip-toast herdr-pip-toast-${agent.status}`;
         this._toast.remove_all_transitions();
         this._toast.opacity = 255;
         this._toast.show();

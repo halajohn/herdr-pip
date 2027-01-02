@@ -15,7 +15,7 @@
 - 紅色代表需要處理，綠色代表完成，藍色代表進行中，空心灰色代表閒置或狀態未知。方格依照選單順序排列。選單打開時會固定項目順序，以免滑鼠下方的 agent 突然改變。
 - 拖曳徽章可以跨螢幕移動。系統匣的右鍵選單可重設位置、進入設定或結束程式。左鍵點系統匣圖示也能開啟 agent 選單。
 - 預設快捷鍵是 `Win+Shift+H`。如果註冊失敗，程式會嘗試 `Ctrl+Alt+H`。選單下方會顯示實際結果。按 `Esc` 關閉選單。
-- 點擊完成或需要處理的通知即可切換 agent。在 Windows 回報忙碌或簡報狀態時，預設暫停通知與音效。此功能使用 Windows 通知狀態 API，與 Windows 11 勿擾設定不一定完全同步。
+- 同一次更新有多個 agent 完成或需要處理時，通知會顯示第一個 agent 及其餘數量。點擊可切換到第一個 agent，其他項目可從徽章選單查看。在 Windows 回報忙碌或簡報狀態時，預設暫停通知與音效。此功能使用 Windows 通知狀態 API，與 Windows 11 勿擾設定不一定完全同步。
 - 「包含已儲存的遠端機器」預設關閉。啟用後會透過 WSL 內的 Herdr 查詢已啟用的機器。跨機器自動切換依賴終端機擴充套件和 Herdr 預設的機器選單快捷鍵。
 
 ## 連線與疑難排解
@@ -38,7 +38,7 @@ wsl.exe --distribution Ubuntu-26.04 --user wei --exec /bin/sh -c 'PATH=$HOME/.lo
 
 - **徽章呈灰色**。點選徽章查看錯誤。請先確認上述指令能取得 agent，再檢查工作階段名稱。若找不到 Node.js，請在 WSL 內確認 `/usr/lib/code-server/lib/node`、`~/.local/lib/code-server-*/lib/node` 或系統的 `node`。
 - **能選取 pane，沒有切回正確的終端機**。請確認 Herdr PiP Terminal 已在同一 Linux 帳號及工作區啟用，Herdr 直接在整合終端機執行。程式會尋找 `$XDG_RUNTIME_DIR/herdr-pip-<shell PID>.sock`，未設定時使用 `/run/user/<uid>`。多個同名工作區或多個符合的 client 可能無法唯一辨識。
-- **Chrome 沒有切到前景**。先確認 code-server 是獨立視窗目前選取的分頁。若有多個候選視窗，程式會使用終端機擴充套件回傳的工作區名稱辨識。無法唯一匹配時會提示手動切換。Windows 也可能限制視窗切換。一般視窗支援置頂，獨佔全螢幕應用程式可能會覆蓋徽章。
+- **Chrome 沒有切到前景**。先確認 code-server 是獨立視窗目前選取的分頁。若終端機擴充套件回傳工作區名稱，視窗標題必須包含相符的工作區，例如 `file.ts - Project A - code-server - Google Chrome`。沒有工作區名稱時，只會切到唯一的 code-server 視窗。無法唯一辨識時請手動切換。Windows 也可能限制視窗切換。一般視窗支援置頂，獨佔全螢幕應用程式可能會覆蓋徽章。
 - **無法啟動 Windows 程式**。請確認檔案已完整解壓縮，且已安裝 Microsoft Edge WebView2 Runtime。
 
 ## 從原始碼建置
@@ -51,5 +51,7 @@ pnpm run windows:build
 ```
 
 預設輸出是 `windows/target/release/herdr-pip.exe`。使用 GNU 工具鏈建置時請一併複製同一層的 `WebView2Loader.dll`。
+
+更新前先在 Windows 系統匣右鍵選「結束 Herdr PiP」，再重新建置並啟動新的執行檔。若舊程序還在執行，再開一次只會打開舊版的選單。
 
 `pnpm run windows:smoke` 用 Chrome 執行打包後的介面並模擬原生通訊。建置介面後，`cargo test --manifest-path windows/Cargo.toml --release --locked` 可在 Windows 驗證視窗區域與參數。Linux 下的 `pnpm check` 包含測試用 Herdr、Unix socket、事件和選取目標測試。實機仍須驗證 Windows、WSL2 和 Chrome 之間的完整操作。

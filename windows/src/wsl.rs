@@ -18,7 +18,6 @@ pub struct Bridge(Mutex<Option<(u32, mpsc::Sender<String>)>>);
 #[serde(rename_all = "camelCase")]
 pub struct Options {
     session: String,
-    #[serde(default)]
     herdr_path: String,
     include_machines: bool,
     interval: u16,

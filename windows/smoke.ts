@@ -38,6 +38,17 @@ try {
                     document.body.dataset['pane'] = String(args['pane']);
                     break;
                 case 'chrome_titles':
+                    if (document.body.hasAttribute('data-wait-for-titles')) {
+                        return new Promise(resolve => {
+                            window.addEventListener(
+                                'titles',
+                                () => {
+                                    resolve(['example - code-server - Google Chrome']);
+                                },
+                                {once: true},
+                            );
+                        });
+                    }
                     return ['file - example - code-server - Google Chrome'];
                 case 'raise_chrome':
                     document.body.dataset['raised'] = String(args['title']);
@@ -45,6 +56,7 @@ try {
                 case 'notify':
                     return true;
                 case 'present':
+                    document.body.dataset['activate'] = String(args['activate']);
                     break;
                 default:
                     throw new Error('Unknown command ' + name);
@@ -80,8 +92,11 @@ try {
     const stdout = readFileSync(new URL('../test/fixtures/agent-list.synthetic-blocked.json', import.meta.url), 'utf8');
     const summary = summarize({exitOk: true, stdout});
     await page.waitForSelector('body[data-gen]', {state: 'attached'});
-    await send({type: 'update', summary, changed: [], live: true});
     const badge = page.locator('#badge');
+    await badge.click();
+    assert.equal(await page.getAttribute('body', 'data-activate'), 'true');
+    await send({type: 'update', summary, changed: [], live: true});
+    assert.equal(await page.getAttribute('body', 'data-activate'), 'false', 'background updates must not take focus');
     assert.equal(await badge.locator('.herdr-pip-cell').count(), 3);
     assert.equal(
         await badge
@@ -90,10 +105,13 @@ try {
             .evaluate(e => getComputedStyle(e).backgroundColor),
         'rgb(255, 96, 94)',
     );
-    await badge.click();
     const rows = page.locator('.agent');
     assert.equal(await rows.count(), 3);
     assert.match(await rows.first().innerText(), /Example task 1/);
+    await send({type: 'update', summary, changed: [], live: false});
+    assert.doesNotMatch(await page.locator('header').innerText(), /即時/);
+    await send({type: 'update', summary, changed: [], live: true});
+    assert.match(await page.locator('header').innerText(), /即時/);
     if (process.env['SCREENSHOT'] !== undefined) {
         const panel = await page.locator('#popup').boundingBox();
         assert.ok(panel);
@@ -104,12 +122,36 @@ try {
     await page.waitForSelector('body[data-raised]', {state: 'attached'});
     assert.equal(await page.getAttribute('body', 'data-pane'), 'w7:pB');
     assert.equal(await page.getAttribute('body', 'data-raised'), 'file - example - code-server - Google Chrome');
+    const toast = page.locator('.toast');
+    await send({type: 'update', summary, changed: summary.agents, live: true});
+    assert.match(await toast.innerText(), /Example task 1.+另有 1/);
+    await badge.click();
+    await page.keyboard.press('Escape');
     await send({type: 'update', summary, changed: summary.agents.slice(0, 1), live: true});
-    await page.locator('.toast').click();
+    assert.match(await toast.innerText(), /Example task 1/, 'opening the menu dismisses the whole previous batch');
+    await page.evaluate(() => {
+        document.body.removeAttribute('data-raised');
+        document.body.removeAttribute('data-pane');
+        document.body.setAttribute('data-wait-for-titles', '');
+    });
+    await toast.click();
+    assert.equal(await page.getAttribute('body', 'data-pane'), 'w7:pB');
+    await send({type: 'update', summary, changed: summary.agents.slice(1), live: true});
+    assert.match(await toast.innerText(), /Example task 2/);
+    const remote = summarize({exitOk: true, stdout}, {id: 'lab', label: 'Lab'});
+    await send({type: 'update', summary: remote, changed: [], live: true});
+    assert.equal(await toast.count(), 0, 'the same pane on another machine cannot keep a stale notice alive');
+    await send({type: 'update', summary: remote, changed: remote.agents.slice(1), live: true});
+    assert.match(await toast.innerText(), /Lab.+Example task 2/);
+    const offline = summarize({stderr: '{"error":{"code":"server_not_running"}}'});
+    await send({type: 'update', summary: offline, changed: [], live: false});
+    assert.equal(await toast.count(), 0, 'a toast must not target an agent that disappeared');
     await badge.click({button: 'right'});
     await page.locator('[name=distro]').fill('Ubuntu Work');
     await page.locator('[name=herdrPath]').fill('/home/wei/.cargo/bin/herdr');
     await page.locator('button[type=submit]').click();
+    await page.evaluate(() => window.dispatchEvent(new Event('titles')));
+    assert.equal(await page.getAttribute('body', 'data-raised'), null, 'a previous connection must not raise Chrome');
     await page.reload();
     await page.waitForSelector('body[data-gen]', {state: 'attached'});
     assert.equal(await page.getAttribute('body', 'data-executable'), '/home/wei/.cargo/bin/herdr');

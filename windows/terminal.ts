@@ -1,7 +1,7 @@
 import {readdir, readFile, stat} from 'node:fs/promises';
 import {createConnection} from 'node:net';
 import {join} from 'node:path';
-import {isCodeServerPtyHost, isHerdrClient, parsePpid, windowOwner} from '../src/herdr.ts';
+import {findClientOwners, terminalRequest, terminalSocket} from '../src/herdr.ts';
 
 interface Terminal {
     client: number;
@@ -10,44 +10,26 @@ interface Terminal {
 
 // Keep Linux PIDs and Unix sockets on the WSL side. Never pick a client by recency.
 export async function findTerminal(session: string, runtime: string, proc = '/proc'): Promise<Terminal | null> {
-    const clients: number[] = [];
-    const hosts = new Set<number>();
     const uid = process.getuid?.();
-    const pids = (await readdir(proc)).filter(name => /^\d+$/.test(name));
-    for (const name of pids) {
-        const path = join(proc, name);
+    const pids = (await readdir(proc)).filter(name => /^\d+$/.test(name)).map(Number);
+    const {terminals} = await findClientOwners(pids, session, async (pid, file) => {
+        const path = join(proc, String(pid));
         try {
-            if ((await stat(path)).uid !== uid) {
-                continue;
+            if (file === 'cmdline' && (await stat(path)).uid !== uid) {
+                return '';
             }
-            const argv = (await readFile(join(path, 'cmdline'), 'utf8')).split('\0').filter(Boolean);
-            if (isHerdrClient(argv, session)) {
-                clients.push(Number(name));
-            } else if (isCodeServerPtyHost(argv)) {
-                hosts.add(Number(name));
-            }
+            return await readFile(join(path, file), 'utf8');
         } catch {
-            // Processes can exit between readdir and readFile.
+            return '';
         }
-    }
+    });
     const connected: Terminal[] = [];
-    for (const client of clients) {
-        await windowOwner(
-            client,
-            () => false,
-            async pid => {
-                const parent = parsePpid(await readFile(join(proc, String(pid), 'stat'), 'utf8').catch(() => ''));
-                if (!hosts.has(parent)) {
-                    return parent;
-                }
-                const socket = join(runtime, 'herdr-pip-' + String(pid) + '.sock');
-                const info = await stat(socket).catch(() => null);
-                if (info?.isSocket() === true && info.uid === uid) {
-                    connected.push({client, socket});
-                }
-                return 0;
-            },
-        );
+    for (const {client, shell} of terminals) {
+        const socket = join(runtime, terminalSocket(shell));
+        const info = await stat(socket).catch(() => null);
+        if (info?.isSocket() === true && info.uid === uid) {
+            connected.push({client, socket});
+        }
     }
     return connected.length === 1 ? (connected[0] ?? null) : null;
 }
@@ -65,7 +47,7 @@ export function reveal({client, socket}: Terminal, machine: string, session: str
         stream.once('error', finish);
         stream.once('end', finish);
         stream.once('connect', () => {
-            stream.write(JSON.stringify({client, machine, session}) + '\n');
+            stream.write(terminalRequest(client, machine, session));
         });
         stream.on('data', (data: string) => {
             reply += data;

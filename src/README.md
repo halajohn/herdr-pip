@@ -4,9 +4,9 @@ TypeScript extension for GNOME Shell 50 and 51, compiled by `scripts/build.sh` i
 
 Pure modules (no `gi://` imports, unit-tested under node):
 
-- `herdr.ts` Herdr output parsing (`agent list`, errors) into a `Summary`, the herdr command line,
-  herdr client detection from `/proc/PID/cmdline`, `/proc/PID/stat` parsing, toast text, the event stream's
-  subscribe request and lines.
+- `herdr.ts` shares Herdr command arguments, output parsing, per-server status changes, notifications and
+  event subscriptions with Windows. `findClientOwners` walks the process tree using each platform's
+  `/proc` reader. Both clients use the same terminal socket name, request format and workspace matching.
 - `appearance.ts` defines the badge style, agent grid layout, border size and colors, and appearance settings keys.
 - `ring.ts` queues status changes and computes the animated segment of the rectangular progress border.
 - `placement.ts` badge and toast geometry: saved fractions to pixels and back, keeping boxes on screen.
@@ -21,9 +21,8 @@ Shell modules:
 - `herdrEvents.ts` herdr's event stream: the socket path from `herdr status server`, one `events.subscribe` per
   connection (pane events plus each agent's status; a new pane set reconnects). Events carry no state: each one
   triggers a poll, and while the stream is live the poll timer slows to 60 s. Reconnects with backoff.
-- `herdrWindow.ts` walks each client's process ancestry to find its terminal window. For code-server it finds
-  the terminal under the PTY host, contacts the companion on its per-terminal Unix socket, and matches the
-  browser window by title.
+- `herdrWindow.ts` reads process files and maps client owners to GNOME windows. For code-server it asks the
+  companion to show the terminal before selecting the browser window for the returned workspace.
 - [Herdr PiP Terminal](https://github.com/halajohn/code-server-herdr-pip) lives in a separate repository.
   It verifies the foreground Herdr client and shows the terminal. When the target machine differs, it uses
   the current and target workspace positions to navigate the Herdr picker after the CLI focuses the pane.
@@ -32,7 +31,7 @@ Shell modules:
 - `indicator.ts` the optional top bar icon (`icons/herdr-pip-symbolic.svg`, recolored by the theme) with the
   attention dot and the same agent menu plus Settings.
 - `menu.ts` the agent menu shared by the badge and the indicator. Its order, project labels and times come from
-  `menuOrder`, `showProjects` and `trackAgents` in `herdr.ts`. The times refresh each time the menu opens.
+  `menuOrder`, `showProjects` and `trackSummary` in `herdr.ts`. The times refresh each time the menu opens.
 - `prefs.ts` the settings window (separate process).
 
 Settings are documented in `schemas/org.gnome.shell.extensions.herdr-pip.gschema.xml`.

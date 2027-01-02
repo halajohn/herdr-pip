@@ -1,10 +1,5 @@
-import {pickCodeServerWindow} from '../src/herdr.ts';
 import {clampInto, menuSide, toastXY} from '../src/placement.ts';
 import type {Rect} from '../src/placement.ts';
-
-export function chromeTitle(titles: string[], workspace: string): string | null {
-    return pickCodeServerWindow(titles, title => title, workspace);
-}
 
 export function panelPosition(
     badge: Rect,

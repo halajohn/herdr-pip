@@ -1,17 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {chromeTitle, panelPosition} from '../windows/layout.ts';
-
-test('select only a unique code-server Chrome window without guessing among workspaces', () => {
-    const a = 'file.ts - Project A - code-server - Google Chrome';
-    const b = 'Project B - code-server - Google Chrome';
-    const other = 'Project A - Google Chrome';
-    assert.equal(chromeTitle([a, b, other], 'Project A'), a);
-    assert.equal(chromeTitle([a, b], ''), null);
-    assert.equal(chromeTitle([a, a], 'Project A'), null);
-    assert.equal(chromeTitle([other], 'Project A'), null);
-    assert.equal(chromeTitle([b, other], ''), b);
-});
+import {panelPosition} from '../windows/layout.ts';
 
 test('popup stays on a negative-origin monitor and opens beside a bottom-edge badge', () => {
     const screen = {x: -1920, y: 0, width: 1920, height: 1080};

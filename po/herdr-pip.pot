@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: herdr-pip\n"
 "Report-Msgid-Bugs-To: https://github.com/hungify/herdr-pip/issues\n"
-"POT-Creation-Date: 2026-12-28 22:35+0800\n"
+"POT-Creation-Date: 2027-01-02 17:20+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -19,11 +19,6 @@ msgstr ""
 
 #: build/herdr-pip@hungify/badge.js
 msgid "Herdr agents"
-msgstr ""
-
-#: build/herdr-pip@hungify/badge.js
-#, javascript-format
-msgid "(+%d more)"
 msgstr ""
 
 #: build/herdr-pip@hungify/extension.js
@@ -95,6 +90,11 @@ msgstr ""
 #: build/herdr-pip@hungify/herdr.js
 #, javascript-format
 msgid "%s needs you"
+msgstr ""
+
+#: build/herdr-pip@hungify/herdr.js
+#, javascript-format
+msgid "(+%d more)"
 msgstr ""
 
 #: build/herdr-pip@hungify/indicator.js

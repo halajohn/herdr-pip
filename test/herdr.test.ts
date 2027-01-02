@@ -10,7 +10,7 @@ import {
     isCodeServerPtyHost,
     pickCodeServerWindow,
     parsePpid,
-    attentionText,
+    agentToast,
     parseAgentList,
     parseError,
     countByStatus,
@@ -19,20 +19,19 @@ import {
     urgentStatus,
     WAITING,
     badgeWanted,
-    toastAgents,
     parseSocketPath,
     subscribeRequest,
     parseStreamLine,
     alertSound,
     pickHerdrWindow,
     isPaneId,
-    windowOwner,
-    trackAgents,
+    findClientOwners,
+    trackSummary,
     menuOrder,
     showProjects,
     durationText,
 } from '../src/herdr.ts';
-import type {Agent, Status} from '../src/herdr.ts';
+import type {Agent, Status, Summary} from '../src/herdr.ts';
 
 const fixture = (name: string): string => readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8');
 
@@ -79,7 +78,7 @@ test('combineSummaries counts matching pane IDs independently and labels remote 
     assert.ok(a && b);
     assert.equal(agentText(a, 'Local'), '[Local] codex');
     assert.equal(agentText(b, 'Local'), '[Build Box] codex');
-    assert.equal(attentionText(b), '[Build Box] codex needs you');
+    assert.equal(agentToast([b], {blocked: true, done: true})?.text, '[Build Box] codex needs you');
     assert.equal(b.machine?.id, 'id1');
 });
 
@@ -240,21 +239,28 @@ test('isPaneId rejects empty values and anything that reads as a flag', () => {
     assert.ok(!isPaneId('w1 p1'));
 });
 
-const ppidLoop = (pid: number) => Promise.resolve(pid === 7 ? 8 : 7);
-
-test('windowOwner stops at the nearest ancestor that owns a window', async () => {
-    // herdr 30 > shell 20 > terminal 10 (window) > editor 5 (window) > systemd 1
-    const ppid = new Map([
-        [30, 20],
-        [20, 10],
-        [10, 5],
-        [5, 1],
+test('Herdr ancestry stops at the nearest native window or the shell directly below a code-server PTY host', async () => {
+    const processes = new Map<number, [number, string]>([
+        [30, [20, 'herdr']],
+        [20, [10, 'bash']],
+        [10, [5, 'terminal']],
+        [40, [41, 'herdr']],
+        [41, [42, 'env']],
+        [42, [43, 'bash']],
+        [43, [5, '/usr/lib/code-server/lib/node\0--type=ptyHost']],
+        [44, [42, 'herdr\0--session=other']],
+        [7, [8, 'herdr']],
+        [8, [7, 'loop']],
     ]);
-    const parent = (pid: number) => Promise.resolve(ppid.get(pid) ?? 0);
-    const windows = new Set([10, 5]);
-    assert.equal(await windowOwner(30, p => windows.has(p), parent), 10);
-    assert.equal(await windowOwner(30, () => false, parent), 0);
-    assert.equal(await windowOwner(7, () => false, ppidLoop), 0, 'a ppid loop ends');
+    const read = (pid: number, file: string) => {
+        const [parent, cmd] = processes.get(pid) ?? [0, ''];
+        return Promise.resolve(file === 'cmdline' ? cmd : `${pid} (proc) S ${parent} 0`);
+    };
+    const pids = [...processes.keys()];
+    const terminals = [{client: 40, shell: 42}];
+    const owners = await findClientOwners(pids, '', read, new Set([10, 5]));
+    assert.deepEqual(owners, {windows: new Set([10]), terminals});
+    assert.deepEqual(await findClientOwners(pids, '', read), {windows: new Set(), terminals});
 });
 
 test('parsePpid', () => {
@@ -274,12 +280,19 @@ const agent = (paneId: string, status: Status): Agent => ({
     since: null,
 });
 
-test('attentionText', () => {
-    assert.equal(attentionText({agent: 'claude', title: 'Fix bug', status: 'blocked'}), 'claude · Fix bug needs you');
-    assert.equal(attentionText({agent: 'codex', title: '', status: 'done'}), 'codex is done');
-    const german: Record<string, string> = {'%s is done': '%s ist fertig', 'done': 'fertig'};
+test('agentToast translates the first task and the number of additional alerts', () => {
+    const blocked = {...agent('p1', 'blocked'), title: 'Fix bug'};
+    const done = {...agent('p2', 'done'), agent: 'codex', title: ''};
+    const enabled = {blocked: true, done: true};
+    assert.equal(agentToast([blocked], enabled)?.text, 'claude · Fix bug needs you');
+    assert.equal(agentToast([done], enabled)?.text, 'codex is done');
+    const german: Record<string, string> = {
+        '%s is done': '%s ist fertig',
+        'done': 'fertig',
+        '(+%d more)': '(+%d weitere)',
+    };
     const _ = (text: string): string => german[text] ?? text;
-    assert.equal(attentionText({agent: 'codex', title: '', status: 'done'}, _), 'codex ist fertig');
+    assert.equal(agentToast([done, blocked], enabled, _)?.text, 'codex ist fertig (+1 weitere)');
     assert.equal(
         summaryText(summarize({exitOk: true, stdout: '{"result":{"agents":[{"agent_status":"done"}]}}'}), _),
         '1 fertig',
@@ -322,14 +335,17 @@ test('badgeWanted follows the overlay-badge mode', () => {
     assert.ok(!badgeWanted('never', attention));
 });
 
-test('toastAgents only shows enabled attention statuses among all changes', () => {
+test('agentToast only counts enabled attention statuses and targets the first one', () => {
     const done = agent('p1', 'done');
     const blocked = agent('p2', 'blocked');
     const changed = [done, agent('p3', 'working'), blocked, agent('p4', 'idle'), agent('p5', 'unknown')];
-    assert.deepEqual(toastAgents(changed, {done: true, blocked: true}), [done, blocked]);
-    assert.deepEqual(toastAgents(changed, {done: false, blocked: true}), [blocked]);
-    assert.deepEqual(toastAgents(changed, {done: true, blocked: false}), [done]);
-    assert.deepEqual(toastAgents(changed, {done: false, blocked: false}), []);
+    assert.deepEqual(agentToast(changed, {done: true, blocked: true}), {
+        agent: done,
+        text: 'claude · T is done (+1 more)',
+    });
+    assert.deepEqual(agentToast(changed, {done: false, blocked: true}), {agent: blocked, text: 'claude · T needs you'});
+    assert.equal(agentToast(changed, {done: true, blocked: false})?.agent, done);
+    assert.equal(agentToast(changed, {done: false, blocked: false}), null);
 });
 
 const windowTitle = (w: {title: string | null}) => w.title;
@@ -353,6 +369,10 @@ test('code-server browser windows are disambiguated by workspace, never by recen
     assert.equal(pickCodeServerWindow([page, chrome], windowTitle, ''), chrome);
     assert.equal(pickCodeServerWindow([chrome, firefox], windowTitle, ''), null);
     assert.equal(pickCodeServerWindow([firefox, chrome], windowTitle, 'app'), chrome);
+    assert.equal(pickCodeServerWindow([firefox], windowTitle, 'app'), null, 'the only visible workspace is app2');
+    assert.equal(pickCodeServerWindow([chrome], windowTitle, 'file.ts'), null, 'a filename is not a workspace');
+    const spaced = {title: 'index.ts - Project - Work - code-server - Google Chrome'};
+    assert.equal(pickCodeServerWindow([chrome, spaced], windowTitle, 'Project - Work'), spaced);
     assert.equal(pickCodeServerWindow([chrome, chrome], windowTitle, 'app'), null);
     assert.equal(pickCodeServerWindow([page, {title: null}], windowTitle, ''), null);
 });
@@ -389,20 +409,26 @@ test('parseAgentList: project is the last directory of cwd', () => {
     assert.equal(parseAgentList(list('"agent":"claude"'))?.[0]?.project, '');
 });
 
-test('trackAgents distinguishes a silent first snapshot from an empty previous snapshot', () => {
-    const first = [agent('p1', 'done'), agent('p2', 'blocked')];
-    assert.deepEqual(trackAgents(null, first, 50), {agents: first, changed: []});
+const snapshot = (agents: Agent[]): Summary => ({...WAITING, kind: 'agents', agents});
+
+test('initial and restored connections establish a silent baseline, an empty healthy list does not', () => {
+    const first = snapshot([agent('p1', 'done'), agent('p2', 'blocked')]);
+    const offline = summarize({stderr: fixture('error-server-not-running.json')});
+    for (const last of [WAITING, offline, summarize({missing: true}), summarize({exitOk: false})]) {
+        assert.deepEqual(trackSummary(last, first, 50), {summary: first, changed: []});
+    }
     const added = [at('p1', 'done', 50), at('p2', 'blocked', 50)];
-    assert.deepEqual(trackAgents([], first, 50), {agents: added, changed: added});
+    assert.deepEqual(trackSummary(snapshot([]), first, 50), {summary: snapshot(added), changed: added});
 });
 
-test('trackAgents updates metadata, preserving times and reporting only new or changed statuses', () => {
+test('trackSummary updates metadata, preserving times and reporting only new or changed statuses', () => {
     const prev = [at('p1', 'done', 10), at('p2', 'working', null), at('gone', 'blocked', 20)];
     const renamed = {...agent('p1', 'done'), title: 'Renamed'};
-    const next = trackAgents(prev, [agent('p2', 'done'), renamed, agent('p3', 'idle')], 50);
-    assert.deepEqual(next.agents, [at('p2', 'done', 50), stamped(renamed, 10), at('p3', 'idle', 50)]);
-    assert.deepEqual(next.changed, [at('p2', 'done', 50), at('p3', 'idle', 50)]);
-    assert.deepEqual(trackAgents(next.agents, next.agents, 50).changed, [], 'no repeat in the same millisecond');
+    const polled = snapshot([agent('p2', 'done'), renamed, agent('p3', 'idle')]);
+    const {summary, changed} = trackSummary(snapshot(prev), polled, 50);
+    assert.deepEqual(summary.agents, [at('p2', 'done', 50), stamped(renamed, 10), at('p3', 'idle', 50)]);
+    assert.deepEqual(changed, [at('p2', 'done', 50), at('p3', 'idle', 50)]);
+    assert.deepEqual(trackSummary(summary, polled, 50).changed, [], 'no repeat in the same millisecond');
 });
 
 test('menuOrder: by status, then longest waiting, then herdr order', () => {

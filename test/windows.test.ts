@@ -114,6 +114,45 @@ test('a missing explicit executable reports the WSL environment without silently
     assert.ok(summary.message.includes(custom));
 });
 
+test('timer ticks during an outstanding WSL query do not schedule more work', async t => {
+    t.mock.timers.enable({apis: ['setInterval']});
+    const home = directory(t);
+    const {updates} = monitor(t, home, false, join(home, 'absent'));
+    // Advance before the first asynchronous ENOENT response is delivered.
+    t.mock.timers.tick(60_000);
+    await until(() => updates.length > 0);
+    assert.equal(updates.length, 1);
+    t.mock.timers.tick(60_000);
+    await until(() => updates.length === 2);
+});
+
+test('renaming a machine cannot mix old agents into the new label or trigger a false alert', async t => {
+    t.mock.timers.enable({apis: ['setInterval']});
+    const home = directory(t);
+    const save = (label: string, status: string) => {
+        writeFileSync(join(home, 'fake-machines.json'), JSON.stringify([{id: 'lab', label, enabled: true}]));
+        writeFileSync(
+            join(home, 'fake-lab.json'),
+            JSON.stringify({result: {agents: [{pane_id: 'p1', agent_status: status}]}}),
+        );
+    };
+    save('Lab', 'working');
+    const {updates} = monitor(t, home, true);
+    await until(() => updates.at(-1)?.summary.agents.at(-1)?.machine?.label === 'Lab');
+    save('Build', 'done');
+    t.mock.timers.tick(60_000);
+    await until(() => updates.at(-1)?.summary.agents.at(-1)?.machine?.label === 'Build');
+    for (const {summary, changed} of updates) {
+        const label = summary.sources?.at(-1)?.machine?.label;
+        for (const agent of summary.agents) {
+            if (agent.machine) {
+                assert.equal(agent.machine.label, label);
+            }
+        }
+        assert.deepEqual(changed, []);
+    }
+});
+
 test('WSL isolates matching local and remote pane IDs and only focuses a listed agent', async t => {
     const home = directory(t);
     writeFileSync(join(home, 'fake-machines.json'), '[{"id":"lab","label":"Lab","enabled":true}]');
@@ -151,15 +190,22 @@ test(
         const [subscription] = (await once(socket, 'data')) as [Buffer];
         assert.match(subscription.toString(), /"pane_id":"wB:p1"/);
         socket.write('{"result":{"type":"subscription_started"}}\n');
+        await until(() => updates.at(-1)?.live === true);
         const initial = readFileSync(new URL('fixtures/agent-list.synthetic-blocked.json', import.meta.url), 'utf8');
         writeFileSync(join(home, 'fake-agent-list.json'), initial.replace('"working"', '"done"'));
         socket.write('{"event":"pane.agent_status_changed"}\n');
         await until(() => updates.some(u => u.changed.some(a => a.paneId === 'wB:p1' && a.status === 'done')));
-        socket.write('{"event":"pane.agent_status_changed"}\n');
-        await delay(100);
+        const count = updates.length;
+        socket.write('{"event":"pane.agent_status_changed"}\n'.repeat(3));
+        await until(() => updates.length >= count + 2);
+        assert.equal(updates.length, count + 2, 'one read and one catch-up for a burst of events');
         assert.deepEqual(
             updates.flatMap(u => u.changed.map(a => a.paneId)),
             ['wB:p1'],
         );
+        writeFileSync(join(home, 'fake-agent-list.json'), '{"error":{"code":"server_not_running"}}');
+        socket.write('{"event":"pane.exited"}\n');
+        await until(() => updates.at(-1)?.summary.kind === 'offline');
+        assert.equal(updates.at(-1)?.live, false, 'the previous subscription cannot outlive the server');
     },
 );

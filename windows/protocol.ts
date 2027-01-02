@@ -2,7 +2,7 @@ import type {Agent, Summary} from '../src/herdr.ts';
 
 export interface Options {
     session: string;
-    herdrPath?: string;
+    herdrPath: string;
     includeMachines: boolean;
     interval: number;
 }
