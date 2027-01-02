@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-Hant">
+    <head>
+        <meta charset="utf-8" />
+        <title>Herdr PiP</title>
+        <link rel="stylesheet" href="style.css" />
+        <script defer src="app.js"></script>
+    </head>
+    <body>
+        <button id="badge" type="button" aria-label="Herdr PiP" aria-haspopup="true">
+            <span id="grid" class="herdr-pip-overlay"></span>
+            <svg aria-hidden="true" id="ring">
+                <rect stroke="rgba(255,255,255,.3)" />
+                <rect id="progress" pathLength="100" />
+            </svg>
+        </button>
+        <section id="popup" hidden></section>
+        <template id="preferences">
+            <form>
+                <header>Herdr PiP <small>Windows · WSL2</small></header>
+                <fieldset>
+                    <legend>連線</legend>
+                    <label>WSL 發行版<input name="distro" placeholder="預設發行版" maxlength="128" /></label>
+                    <label>Linux 使用者<input name="user" placeholder="預設使用者" maxlength="64" /></label>
+                    <label>Herdr 工作階段<input name="session" placeholder="default" maxlength="128" /></label>
+                    <label>更新間隔（秒）<input name="interval" type="number" min="1" max="300" required /></label>
+                    <label>包含已儲存的遠端機器<input name="includeMachines" type="checkbox" /></label>
+                </fieldset>
+                <fieldset>
+                    <legend>徽章</legend>
+                    <label
+                        >顯示時機
+                        <select name="mode">
+                            <option value="always">一律顯示</option>
+                            <option value="attention">完成或需要處理時</option>
+                            <option value="never">只用系統匣</option>
+                        </select>
+                    </label>
+                    <label>大小（像素）<input name="size" type="number" min="24" max="96" required /></label>
+                    <label>背景顏色<input type="color" name="color" /></label>
+                    <label>不透明度（%）<input type="number" name="opacity" min="10" max="100" required /></label>
+                    <label>狀態方格<input type="checkbox" name="cells" /></label>
+                    <label>動態邊框<input type="checkbox" name="ring" /></label>
+                </fieldset>
+                <fieldset>
+                    <legend>通知</legend>
+                    <label>需要處理時顯示通知<input type="checkbox" name="blocked" /></label>
+                    <label>完成時顯示通知<input type="checkbox" name="done" /></label>
+                    <label>停留時間（秒）<input type="number" name="seconds" min="2" max="60" required /></label>
+                    <label
+                        >提示音
+                        <select name="sound">
+                            <option value="blocked">需要處理時</option>
+                            <option value="attention">完成或需要處理時</option>
+                            <option value="never">關閉</option>
+                        </select>
+                    </label>
+                    <label>Windows 忙碌或簡報時靜音<input type="checkbox" name="quiet" /></label>
+                </fieldset>
+                <footer>
+                    <button type="button" id="reset">重設位置</button>
+                    <button type="button" id="cancel">取消</button>
+                    <button type="submit">儲存</button>
+                </footer>
+            </form>
+        </template>
+    </body>
+</html>

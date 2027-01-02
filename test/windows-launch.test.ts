@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import test from 'node:test';
+import {bundleBridge} from '../windows/bundle.ts';
+import type {Reply} from '../windows/protocol.ts';
+
+test(
+    'the bundled WSL launcher accepts separate script and command lines, reporting lost agents',
+    {timeout: 5000},
+    async t => {
+        const script = bundleBridge();
+        const home = mkdtempSync(join(tmpdir(), 'herdr-wsl-'));
+        t.after(() => {
+            rmSync(home, {recursive: true, force: true});
+        });
+        mkdirSync(join(home, '.local/bin'), {recursive: true});
+        symlinkSync(new URL('fake-herdr.sh', import.meta.url), join(home, '.local/bin/herdr'));
+        const child = spawn('/bin/sh', ['-c', readFileSync('windows/launch.sh', 'utf8')], {
+            env: {HOME: home, PATH: process.env['PATH'], XDG_RUNTIME_DIR: home},
+        });
+        t.after(() => {
+            child.kill();
+        });
+        const replies = createInterface({input: child.stdout})[Symbol.asyncIterator]();
+        const next = async () => {
+            const line = await replies.next();
+            assert.ok(line.done !== true, 'bridge disconnected');
+            return JSON.parse(line.value) as Reply;
+        };
+        child.stdin.write(script + '\n{"session":"","includeMachines":false,"interval":60}\n');
+        const state = await next();
+        assert.equal(state.type, 'update');
+        assert.equal(state.summary.agents.length, 3);
+        child.stdin.write('{"pane":"gone","machine":""}\n');
+        assert.equal((await next()).type, 'error');
+        child.stdin.end();
+        assert.equal((await replies.next()).done, true);
+    },
+);

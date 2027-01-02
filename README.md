@@ -4,6 +4,10 @@ A floating badge for [Herdr](https://herdr.dev) on **GNOME Shell 50 and 51 (Wayl
 window, fullscreen ones included. Click it, pick an agent, and you land in your own Herdr terminal window on that
 agent.
 
+The [Windows 11 preview](windows/README.md) runs the badge on Windows and connects to Herdr in a WSL2
+code-server terminal. Keep code-server in a dedicated Chrome window. This build is separate from the
+GNOME Shell extension.
+
 Tested on GNOME Shell 50.6 (Fedora 44) with herdr 0.9.5. The headless smoke tests also pass on GNOME Shell 51.0
 (Ubuntu 26.10) with a simulated herdr.
 
@@ -131,7 +135,7 @@ screenshots and inject clicks through it, so remove it when done (`scripts/dev-i
 ## Roadmap
 
 M0 hypothesis test, M1 usable on GNOME, then M2 packaging (RPM/COPR, extensions.gnome.org), M3 Windows, M4 macOS,
-M5 other Linux compositors. Only M0 and M1 are in scope now.
+M5 other Linux compositors. The M3 preview targets Windows 11 with WSL2 and Chrome.
 
 ## License
 

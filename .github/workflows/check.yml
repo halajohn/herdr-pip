@@ -23,3 +23,28 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libglib2.0-bin shellcheck
       - run: pnpm install --frozen-lockfile
       - run: scripts/check.sh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc -p windows
+      - run: pnpm run windows:smoke
+      - run: cargo fmt --manifest-path windows/Cargo.toml --check
+      - run: cargo test --manifest-path windows/Cargo.toml --locked --release
+      - run: pnpm run windows:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdr-pip-windows-x64
+          if-no-files-found: error
+          path: |
+            windows/target/release/herdr-pip.exe
+            windows/target/release/WebView2Loader.dll

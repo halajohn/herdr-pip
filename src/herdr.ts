@@ -368,7 +368,7 @@ export function pickHerdrWindow<T>(windows: readonly T[], title: (window: T) => 
 }
 
 export function isCodeServerPtyHost(argv: readonly string[]): boolean {
-    return argv.includes('--type=ptyHost') && argv.some(arg => arg.includes('/code-server/'));
+    return argv.includes('--type=ptyHost') && argv.some(arg => /\/code-server(?:-\d+\.\d+\.\d+)?\//.test(arg));
 }
 
 export function pickCodeServerWindow<T>(

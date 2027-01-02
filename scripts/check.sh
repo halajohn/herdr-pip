@@ -13,7 +13,7 @@ pnpm --silent test
 scripts/build.sh >/dev/null
 echo "build OK"
 if command -v shellcheck >/dev/null; then
-    shellcheck -x scripts/*.sh test/fake-herdr.sh
+    shellcheck -x scripts/*.sh test/fake-herdr.sh windows/launch.sh
     echo "shellcheck OK"
 else
     echo "shellcheck not installed, skipped (sudo dnf install ShellCheck)"

@@ -341,6 +341,11 @@ test('code-server terminal detection requires a code-server pty host', () => {
     assert.ok(!isCodeServerPtyHost(['node', '--type=ptyHost']));
 });
 
+test('the standalone code-server installation also identifies its pty host', () => {
+    assert.ok(isCodeServerPtyHost(['/home/me/.local/lib/code-server-4.151.0/lib/node', '--type=ptyHost']));
+    assert.ok(!isCodeServerPtyHost(['/home/me/code-server-tools/lib/node', '--type=ptyHost']));
+});
+
 test('code-server browser windows are disambiguated by workspace, never by recency alone', () => {
     const chrome = {title: 'file.ts - app - code-server - Google Chrome'};
     const firefox = {title: 'app2 - code-server — Mozilla Firefox'};

@@ -15,7 +15,7 @@ const style: Linter.RulesRecord = {
 };
 
 export default defineConfig(
-    {ignores: ['node_modules/', 'dist/', 'build/', 'types/']},
+    {ignores: ['node_modules/', 'dist/', 'build/', 'types/', 'windows/gen/', 'windows/target/']},
     js.configs.recommended,
     tseslint.configs.strictTypeChecked,
     tseslint.configs.stylisticTypeChecked,
